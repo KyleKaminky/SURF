@@ -1,0 +1,57 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://surf.local/schemas/rf_event.schema.json",
+  "title": "SURF RF Event",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "frequency_hz",
+    "timestamp",
+    "power_db",
+    "bandwidth_hz",
+    "burst_detected",
+    "burst_duration_ms",
+    "modulation_guess"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "surf.rf_event.v1"
+    },
+    "frequency_hz": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "timestamp": {
+      "type": "number",
+      "description": "Unix timestamp in seconds."
+    },
+    "power_db": {
+      "type": "number",
+      "description": "Estimated burst power in dBFS."
+    },
+    "noise_floor_db": {
+      "type": "number"
+    },
+    "bandwidth_hz": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "burst_detected": {
+      "type": "boolean"
+    },
+    "burst_duration_ms": {
+      "type": "number",
+      "minimum": 0
+    },
+    "modulation_guess": {
+      "type": "string",
+      "enum": ["OOK", "FSK", "UNKNOWN"]
+    },
+    "source": {
+      "type": "string"
+    }
+  },
+  "additionalProperties": false
+}
+

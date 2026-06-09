@@ -1,0 +1,45 @@
+[project]
+name = "surf"
+version = "0.1.0"
+description = "Signal Understanding & Radio Forensics"
+requires-python = ">=3.11"
+dependencies = [
+  "surf-analysis",
+  "surf-mcp",
+]
+
+[dependency-groups]
+dev = [
+  "mypy>=1.17",
+  "pytest>=8.4",
+  "ruff>=0.14",
+]
+
+[tool.uv]
+package = false
+
+[tool.uv.workspace]
+members = [
+  "packages/surf_analysis",
+  "packages/surf_mcp",
+]
+
+[tool.uv.sources]
+surf-analysis = { workspace = true }
+surf-mcp = { workspace = true }
+
+[tool.pytest.ini_options]
+testpaths = ["packages/surf_analysis/tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.mypy]
+python_version = "3.11"
+packages = ["surf_analysis", "surf_mcp"]
+strict = true
+

@@ -1,0 +1,13 @@
+[project]
+name = "surf-analysis"
+version = "0.1.0"
+description = "Python analysis layer for SURF structured RF events"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+surf-analysis = "surf_analysis.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"

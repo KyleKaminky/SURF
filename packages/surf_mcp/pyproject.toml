@@ -1,0 +1,19 @@
+[project]
+name = "surf-mcp"
+version = "0.1.0"
+description = "MCP tool layer for SURF structured RF summaries"
+requires-python = ">=3.11"
+dependencies = [
+  "mcp>=1.0",
+  "surf-analysis",
+]
+
+[project.scripts]
+surf-mcp = "surf_mcp.server:main"
+
+[tool.uv.sources]
+surf-analysis = { workspace = true }
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
