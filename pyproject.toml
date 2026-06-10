@@ -29,7 +29,10 @@ surf-analysis = { workspace = true }
 surf-mcp = { workspace = true }
 
 [tool.pytest.ini_options]
-testpaths = ["packages/surf_analysis/tests"]
+testpaths = [
+  "packages/surf_analysis/tests",
+  "packages/surf_mcp/tests",
+]
 
 [tool.ruff]
 line-length = 100
@@ -42,4 +45,3 @@ select = ["E", "F", "I", "UP", "B"]
 python_version = "3.11"
 packages = ["surf_analysis", "surf_mcp"]
 strict = true
-

@@ -5,7 +5,7 @@ from collections.abc import Iterable
 
 from surf_analysis import RfEvent
 
-from .server import store
+from .server import repository
 
 
 def ingest_ndjson(lines: Iterable[str]) -> int:
@@ -14,7 +14,6 @@ def ingest_ndjson(lines: Iterable[str]) -> int:
         line = line.strip()
         if not line:
             continue
-        store.add_event(RfEvent.from_json(json.loads(line)))
+        repository.add_event(RfEvent.from_json(json.loads(line)))
         accepted += 1
     return accepted
-

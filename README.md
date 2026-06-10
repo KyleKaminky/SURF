@@ -31,6 +31,8 @@ Implemented now:
 - OOK/FSK modulation heuristic
 - Structured RF events as NDJSON
 - Python analyzer skeleton for recent events and frequency-based clusters
+- SQLite-backed structured event and survey storage
+- MCP survey tools for background RF surveys and structured results
 
 Raw IQ is never emitted beyond the Rust process.
 
@@ -77,6 +79,36 @@ Run Python tests:
 ```bash
 uv run pytest
 ```
+
+## MCP Survey Workflow
+
+Run the MCP server:
+
+```bash
+uv run surf-mcp
+```
+
+An MCP-capable LLM client can then call:
+
+- `start_survey(start_freq_hz, end_freq_hz, duration_minutes)`
+- `get_survey_status(survey_id)`
+- `get_survey_results(survey_id)`
+- `stop_survey(survey_id)`
+- `list_recent_events(limit)`
+- `get_band_summary(band)`
+- `get_device_clusters()`
+
+The intended analyst workflow is:
+
+```text
+start_survey(433000000, 435000000, 20)
+get_survey_status(...)
+get_survey_results(...)
+```
+
+Survey results include structured active-signal summaries with approximate first/last seen time,
+burst count, center frequency, power, bandwidth, and modulation guess. The survey store defaults
+to `.surf/surf.sqlite3` under the repo root and contains structured events only, never raw IQ.
 
 ## Safety Boundary
 

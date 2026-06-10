@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Literal
+from typing import Any, Literal
 
 ModulationGuess = Literal["OOK", "FSK", "UNKNOWN"]
 
@@ -20,7 +20,7 @@ class RfEvent:
     source: str
 
     @classmethod
-    def from_json(cls, payload: dict) -> RfEvent:
+    def from_json(cls, payload: dict[str, Any]) -> RfEvent:
         if payload.get("schema_version") != "surf.rf_event.v1":
             raise ValueError(f"unsupported RF event schema: {payload.get('schema_version')}")
         return cls(**payload)
