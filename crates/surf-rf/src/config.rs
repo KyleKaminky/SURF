@@ -19,6 +19,9 @@ pub struct Cli {
     #[arg(long, default_value_t = 12.0)]
     pub burst_threshold_db: f32,
 
+    #[arg(long, default_value_t = 5)]
+    pub dc_suppression_bins: usize,
+
     #[arg(long)]
     pub frames: Option<u64>,
 

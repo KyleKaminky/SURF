@@ -61,7 +61,8 @@ cargo run -p surf-rf -- \
   --hackrf-transfer-path /opt/local/bin/hackrf_transfer \
   --center-freq-hz 433920000 \
   --sample-rate-hz 2000000 \
-  --fft-size 2048
+  --fft-size 2048 \
+  --dc-suppression-bins 5
 ```
 
 Pipe events into the Python analyzer:

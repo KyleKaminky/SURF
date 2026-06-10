@@ -24,6 +24,7 @@ pub struct SpectrumAnalyzer {
     sample_rate_hz: u32,
     center_freq_hz: u64,
     threshold_db: f32,
+    dc_suppression_bins: usize,
     window: Vec<f32>,
     fft: Arc<dyn rustfft::Fft<f32>>,
 }
@@ -34,6 +35,7 @@ impl SpectrumAnalyzer {
         sample_rate_hz: u32,
         center_freq_hz: u64,
         threshold_db: f32,
+        dc_suppression_bins: usize,
     ) -> Self {
         let mut planner = FftPlanner::new();
         let fft = planner.plan_fft_forward(fft_size);
@@ -44,6 +46,7 @@ impl SpectrumAnalyzer {
             sample_rate_hz,
             center_freq_hz,
             threshold_db,
+            dc_suppression_bins,
             window,
             fft,
         }
@@ -67,8 +70,9 @@ impl SpectrumAnalyzer {
         self.fft.process(&mut buffer);
 
         let shifted_power = shifted_power_db(&buffer);
+        let detection_power = suppress_dc_bins(&shifted_power, self.dc_suppression_bins);
         let noise_floor_db = median(&shifted_power);
-        let Some((peak_index, peak_power_db)) = shifted_power
+        let Some((peak_index, peak_power_db)) = detection_power
             .iter()
             .copied()
             .enumerate()
@@ -89,14 +93,14 @@ impl SpectrumAnalyzer {
 
         let bin_width_hz = self.sample_rate_hz as f32 / self.fft_size as f32;
         let burst_floor = noise_floor_db + self.threshold_db * 0.65;
-        let (start_bin, end_bin) = contiguous_region(&shifted_power, peak_index, burst_floor);
+        let (start_bin, end_bin) = contiguous_region(&detection_power, peak_index, burst_floor);
         let center_offset_bins = peak_index as isize - (self.fft_size / 2) as isize;
         let frequency_hz = (self.center_freq_hz as i128
             + (center_offset_bins as f32 * bin_width_hz) as i128)
             .max(0) as u64;
         let bandwidth_hz = (((end_bin - start_bin + 1) as f32) * bin_width_hz).round() as u64;
         let modulation_guess =
-            estimate_modulation(&shifted_power[start_bin..=end_bin], burst_floor);
+            estimate_modulation(&detection_power[start_bin..=end_bin], burst_floor);
 
         SpectrumSnapshot {
             timestamp,
@@ -163,6 +167,19 @@ fn shifted_power_db(buffer: &[Complex32]) -> Vec<f32> {
         .collect()
 }
 
+fn suppress_dc_bins(values: &[f32], radius_bins: usize) -> Vec<f32> {
+    let mut suppressed = values.to_vec();
+    let center = suppressed.len() / 2;
+    let start = center.saturating_sub(radius_bins);
+    let end = (center + radius_bins).min(suppressed.len().saturating_sub(1));
+
+    for value in &mut suppressed[start..=end] {
+        *value = f32::NEG_INFINITY;
+    }
+
+    suppressed
+}
+
 fn median(values: &[f32]) -> f32 {
     let mut sorted = values.to_vec();
     sorted.sort_by(f32::total_cmp);
@@ -218,5 +235,17 @@ mod tests {
     #[test]
     fn median_uses_middle_value() {
         assert_eq!(median(&[-3.0, -1.0, -2.0]), -2.0);
+    }
+
+    #[test]
+    fn suppresses_dc_window_around_center_bin() {
+        let values = vec![1.0, 2.0, 3.0, 4.0, 5.0];
+        let suppressed = suppress_dc_bins(&values, 1);
+
+        assert_eq!(suppressed[0], 1.0);
+        assert_eq!(suppressed[1], f32::NEG_INFINITY);
+        assert_eq!(suppressed[2], f32::NEG_INFINITY);
+        assert_eq!(suppressed[3], f32::NEG_INFINITY);
+        assert_eq!(suppressed[4], 5.0);
     }
 }

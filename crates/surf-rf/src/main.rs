@@ -40,6 +40,7 @@ fn main() -> Result<()> {
         cli.sample_rate_hz,
         cli.center_freq_hz,
         cli.burst_threshold_db,
+        cli.dc_suppression_bins,
     );
     let mut tracker = BurstTracker::new((cli.sample_rate_hz / cli.fft_size as u32) as u64 * 4);
     let mut stdout = io::BufWriter::new(io::stdout());
@@ -86,5 +87,9 @@ fn validate_cli(cli: &Cli) -> Result<()> {
     );
     anyhow::ensure!(cli.fft_size >= 128, "--fft-size must be at least 128");
     anyhow::ensure!(cli.sample_rate_hz > 0, "--sample-rate-hz must be positive");
+    anyhow::ensure!(
+        cli.dc_suppression_bins < cli.fft_size / 2,
+        "--dc-suppression-bins must be less than half the FFT size"
+    );
     Ok(())
 }
