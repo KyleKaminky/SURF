@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SURF Signal Observation v1",
+  "description": "Cumulative capture-local signal track snapshot. Upsert by (capture_id, observation_id); never sum repeated snapshots. No raw IQ or device identity.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "capture_id", "source", "observation_id", "state", "end_reason", "first_seen", "last_seen", "duration_ms", "detected_time_ms", "detection_count", "frequency_hz", "frequency_min_hz", "frequency_max_hz", "mean_bandwidth_hz", "peak_power_dbfs", "mean_peak_power_dbfs", "mean_noise_floor_dbfs", "detected_fraction", "activity", "modulation_guess"],
+  "properties": {
+    "schema_version": {"const": "surf.signal_observation.v1"},
+    "capture_id": {"type": "string", "minLength": 1},
+    "source": {"enum": ["simulated", "hackrf"]},
+    "observation_id": {"type": "integer", "minimum": 1},
+    "state": {"enum": ["active", "ended"]},
+    "end_reason": {"enum": [null, "idle_timeout", "capture_end", "capture_error", "sample_gap", "time_discontinuity", "capacity"]},
+    "first_seen": {"type": "number", "description": "Approximate host-anchored Unix seconds at the first detected frame."},
+    "last_seen": {"type": "number", "description": "Exclusive end of the last detected frame, not the timeout or emission time."},
+    "duration_ms": {"type": "number", "exclusiveMinimum": 0, "description": "First-to-last span including bridged gaps, not continuous transmit time."},
+    "detected_time_ms": {"type": "number", "exclusiveMinimum": 0, "description": "Detected frame count times frame duration; not decoded RF duty cycle."},
+    "detection_count": {"type": "integer", "minimum": 1},
+    "frequency_hz": {"type": "integer", "minimum": 0, "description": "Arithmetic mean of detected peak frequencies, rounded to Hz; uncalibrated."},
+    "frequency_min_hz": {"type": "integer", "minimum": 0},
+    "frequency_max_hz": {"type": "integer", "minimum": 0},
+    "mean_bandwidth_hz": {"type": "integer", "minimum": 0, "description": "Mean above-threshold spectral-region width, not regulatory occupied bandwidth."},
+    "peak_power_dbfs": {"type": "number"},
+    "mean_peak_power_dbfs": {"type": "number", "description": "Arithmetic mean in dB of detected FFT-bin peaks, not integrated channel power."},
+    "mean_noise_floor_dbfs": {"type": "number"},
+    "detected_fraction": {"type": "number", "minimum": 0, "maximum": 1},
+    "activity": {"enum": ["brief", "intermittent", "sustained"], "description": "Heuristic observation continuity; never an interference or device classification."},
+    "modulation_guess": {"const": "UNKNOWN"}
+  },
+  "allOf": [{
+    "if": {"properties": {"state": {"const": "active"}}},
+    "then": {"properties": {"end_reason": {"type": "null"}}},
+    "else": {"properties": {"end_reason": {"type": "string"}}}
+  }]
+}

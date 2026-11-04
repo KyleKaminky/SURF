@@ -1,0 +1,75 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "surf.wide_inspection.v2",
+  "title": "SURF wide spectral inspection with component timelines v2",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version", "method", "capture_id", "source", "frequency_hz",
+    "tuner_frequency_hz", "span_hz", "fft_bin_width_hz", "detection_threshold_db",
+    "mean_noise_floor_dbfs", "started_at", "ended_at", "processed_frames",
+    "valid_frames", "sample_gaps", "invalid_frames", "clipped_samples",
+    "truncated", "valid", "classification", "components", "pairs", "activity_bins"
+  ],
+  "properties": {
+    "schema_version": {"const": "surf.wide_inspection.v2"},
+    "method": {"const": "bounded_spectral_cooccurrence_v1"},
+    "capture_id": {"type": "string", "pattern": "^[A-Za-z0-9_.:-]{1,128}$"},
+    "source": {"enum": ["hackrf", "simulated"]},
+    "frequency_hz": {"type": "integer", "minimum": 1000000, "maximum": 6000000000},
+    "tuner_frequency_hz": {"type": "integer", "minimum": 1000000, "maximum": 6000000000},
+    "span_hz": {"type": "integer", "minimum": 100000, "maximum": 200000},
+    "fft_bin_width_hz": {"type": "number", "minimum": 1953.124, "maximum": 1953.126},
+    "detection_threshold_db": {"const": 18.0},
+    "mean_noise_floor_dbfs": {"type": "number", "minimum": -200, "maximum": 50},
+    "started_at": {"type": "number", "minimum": 0},
+    "ended_at": {"type": "number", "minimum": 0},
+    "processed_frames": {"type": "integer", "minimum": 0, "maximum": 600000},
+    "valid_frames": {"type": "integer", "minimum": 0, "maximum": 600000},
+    "sample_gaps": {"type": "integer", "minimum": 0},
+    "invalid_frames": {"type": "integer", "minimum": 0},
+    "clipped_samples": {"type": "integer", "minimum": 0},
+    "truncated": {"type": "boolean"},
+    "valid": {"type": "boolean"},
+    "classification": {"const": "NOT_ATTEMPTED"},
+    "components": {
+      "type": "array", "maxItems": 5,
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": [
+          "frequency_hz", "peak_power_dbfs", "frame_hits", "detected_time_ms",
+          "first_seen", "last_seen", "activity_bins"
+        ],
+        "properties": {
+          "frequency_hz": {"type": "integer", "minimum": 1000000, "maximum": 6000000000},
+          "peak_power_dbfs": {"type": "number", "minimum": -200, "maximum": 50},
+          "frame_hits": {"type": "integer", "minimum": 1},
+          "detected_time_ms": {"type": "number", "minimum": 0},
+          "first_seen": {"type": "number", "minimum": 0},
+          "last_seen": {"type": "number", "minimum": 0},
+          "activity_bins": {
+            "type": "array", "minItems": 64, "maxItems": 64,
+            "items": {"type": "integer", "minimum": 0}
+          }
+        }
+      }
+    },
+    "pairs": {
+      "type": "array", "maxItems": 10,
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["first_frequency_hz", "second_frequency_hz", "coincident_frames", "overlap_of_less_frequent"],
+        "properties": {
+          "first_frequency_hz": {"type": "integer", "minimum": 1000000, "maximum": 6000000000},
+          "second_frequency_hz": {"type": "integer", "minimum": 1000000, "maximum": 6000000000},
+          "coincident_frames": {"type": "integer", "minimum": 0},
+          "overlap_of_less_frequent": {"type": "number", "minimum": 0, "maximum": 1}
+        }
+      }
+    },
+    "activity_bins": {
+      "type": "array", "minItems": 64, "maxItems": 64,
+      "items": {"type": "integer", "minimum": 0}
+    }
+  }
+}

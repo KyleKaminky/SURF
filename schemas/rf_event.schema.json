@@ -24,11 +24,11 @@
     },
     "timestamp": {
       "type": "number",
-      "description": "Unix timestamp in seconds."
+      "description": "Approximate first-sample Unix time: host startup anchor plus sample index/sample rate. Not a hardware timestamp. Simulator time advances with generated samples."
     },
     "power_db": {
       "type": "number",
-      "description": "Estimated burst power in dBFS."
+      "description": "Strongest FFT-bin power in dBFS, Hann coherent-gain normalized; a bin-centered unit complex tone is 0 dBFS. Not integrated burst power or calibrated dBm."
     },
     "noise_floor_db": {
       "type": "number"
@@ -38,7 +38,8 @@
       "minimum": 0
     },
     "burst_detected": {
-      "type": "boolean"
+      "type": "boolean",
+      "description": "A frame exceeded the detection threshold; not proof of a separate physical burst."
     },
     "burst_duration_ms": {
       "type": "number",
@@ -46,6 +47,7 @@
     },
     "modulation_guess": {
       "type": "string",
+      "description": "Current detector emits UNKNOWN; the former peak-count OOK/FSK heuristic was removed.",
       "enum": ["OOK", "FSK", "UNKNOWN"]
     },
     "source": {
@@ -54,4 +56,3 @@
   },
   "additionalProperties": false
 }
-

@@ -6,5 +6,4 @@ resolver = "2"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/kkaminky/surf"
-rust-version = "1.76"
-
+rust-version = "1.85"

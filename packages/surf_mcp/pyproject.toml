@@ -10,6 +10,10 @@ dependencies = [
 
 [project.scripts]
 surf-mcp = "surf_mcp.server:main"
+surf-observe = "surf_mcp.collector:main"
+surf-watch = "surf_mcp.controller:main"
+surf-inspection-report = "surf_mcp.inspection_report:main"
+surf-synthetic-gallery = "surf_mcp.synthetic_gallery:main"
 
 [tool.uv.sources]
 surf-analysis = { workspace = true }

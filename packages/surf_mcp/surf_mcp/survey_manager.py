@@ -5,11 +5,14 @@ import subprocess
 import threading
 import time
 import uuid
+from contextlib import ExitStack
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
 from surf_analysis import RfEvent, SQLiteEventRepository
+
+from .receiver_lease import receiver_lease
 
 
 @dataclass(frozen=True)
@@ -41,18 +44,24 @@ class SurveyManager:
 
     def start_survey(self, request: SurveyRequest) -> dict[str, Any]:
         validate_survey_request(request)
+        resources = ExitStack()
+        resources.enter_context(receiver_lease())
         survey_id = f"survey_{uuid.uuid4().hex[:12]}"
-        self.repository.create_survey(
-            survey_id=survey_id,
-            start_freq_hz=request.start_freq_hz,
-            end_freq_hz=request.end_freq_hz,
-            duration_seconds=request.duration_seconds,
-        )
+        try:
+            self.repository.create_survey(
+                survey_id=survey_id,
+                start_freq_hz=request.start_freq_hz,
+                end_freq_hz=request.end_freq_hz,
+                duration_seconds=request.duration_seconds,
+            )
+        except BaseException:
+            resources.close()
+            raise
 
         stop_event = threading.Event()
         thread = threading.Thread(
             target=self._run_survey,
-            args=(survey_id, request, stop_event),
+            args=(survey_id, request, stop_event, resources),
             daemon=True,
         )
         job = SurveyJob(survey_id=survey_id, request=request, thread=thread, stop_event=stop_event)
@@ -60,7 +69,14 @@ class SurveyManager:
         with self._lock:
             self._jobs[survey_id] = job
 
-        thread.start()
+        try:
+            thread.start()
+        except BaseException:
+            with self._lock:
+                self._jobs.pop(survey_id, None)
+            resources.close()
+            self.repository.mark_survey_failed(survey_id, "survey worker could not start")
+            raise
         return {
             "survey_id": survey_id,
             "status": "queued",
@@ -111,17 +127,18 @@ class SurveyManager:
         survey_id: str,
         request: SurveyRequest,
         stop_event: threading.Event,
+        resources: ExitStack,
     ) -> None:
-        self.repository.mark_survey_running(survey_id)
         deadline = time.monotonic() + request.duration_seconds
-        centers = plan_center_frequencies(
-            request.start_freq_hz,
-            request.end_freq_hz,
-            request.sample_rate_hz,
-        )
         last_error: str | None = None
 
         try:
+            centers = plan_center_frequencies(
+                request.start_freq_hz,
+                request.end_freq_hz,
+                request.sample_rate_hz,
+            )
+            self.repository.mark_survey_running(survey_id)
             while time.monotonic() < deadline and not stop_event.is_set():
                 remaining = deadline - time.monotonic()
                 dwell_seconds = min(request.dwell_seconds, remaining)
@@ -151,6 +168,7 @@ class SurveyManager:
         except Exception as exc:  # pragma: no cover - last-resort job safety.
             self.repository.mark_survey_failed(survey_id, str(exc))
         finally:
+            resources.close()
             with self._lock:
                 self._jobs.pop(survey_id, None)
 

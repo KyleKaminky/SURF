@@ -1,0 +1,145 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SURF Adaptive Sweep Dwell v3",
+  "description": "One adaptive tuning interval with a bounded wide spectral follow-up. Coverage is intermittent; the follow-up does not classify modulation.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "capture_id", "source", "sequence", "center_index", "cycle_index", "center_freq_hz", "usable_start_hz", "usable_end_hz", "dc_exclusion_hz", "started_at", "ended_at", "requested_dwell_seconds", "settled_samples", "processed_frames", "processed_samples", "sample_discontinuities", "omitted_regions", "confirmed_tracks", "suppressed_tracks", "suppressed_detections", "track_capacity_evictions", "receiver", "coverage_valid", "candidates", "adaptive", "wide_followup"],
+  "properties": {
+    "schema_version": {"const": "surf.sweep_dwell.v3"},
+    "capture_id": {"type": "string", "minLength": 1, "maxLength": 128},
+    "source": {"enum": ["hackrf", "simulated"]},
+    "sequence": {"type": "integer", "minimum": 0, "maximum": 1799},
+    "center_index": {"type": "integer", "minimum": 0, "maximum": 255},
+    "cycle_index": {"type": "integer", "minimum": 0, "maximum": 1799},
+    "center_freq_hz": {"type": "integer", "minimum": 1000000, "maximum": 6000000000},
+    "usable_start_hz": {"type": "integer", "minimum": 1000000, "maximum": 6000000000},
+    "usable_end_hz": {"type": "integer", "minimum": 1000000, "maximum": 6000000000},
+    "dc_exclusion_hz": {"const": 50000},
+    "started_at": {"type": "number", "minimum": 0},
+    "ended_at": {"type": "number", "minimum": 0},
+    "requested_dwell_seconds": {"type": "number", "minimum": 0.1, "maximum": 10},
+    "settled_samples": {"type": "integer", "minimum": 0},
+    "processed_frames": {"type": "integer", "minimum": 0},
+    "processed_samples": {"type": "integer", "minimum": 0},
+    "sample_discontinuities": {"type": "integer", "minimum": 0},
+    "omitted_regions": {"type": "integer", "minimum": 0},
+    "confirmed_tracks": {"type": "integer", "minimum": 0},
+    "suppressed_tracks": {"type": "integer", "minimum": 0},
+    "suppressed_detections": {"type": "integer", "minimum": 0},
+    "track_capacity_evictions": {"type": "integer", "minimum": 0},
+    "receiver": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["received_samples", "dropped_samples", "invalid_transfers", "queue_high_water_blocks"],
+      "properties": {
+        "received_samples": {"type": "integer", "minimum": 0},
+        "dropped_samples": {"type": "integer", "minimum": 0},
+        "invalid_transfers": {"type": "integer", "minimum": 0},
+        "queue_high_water_blocks": {"type": "integer", "minimum": 0}
+      }
+    },
+    "coverage_valid": {"type": "boolean"},
+    "adaptive": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["scan_seconds", "hold_seconds", "held_frequency_hz", "target_updates", "target_capacity_rejections"],
+      "properties": {
+        "scan_seconds": {"type": "number", "minimum": 0, "maximum": 2},
+        "hold_seconds": {"type": "number", "minimum": 0, "maximum": 5},
+        "held_frequency_hz": {"type": ["integer", "null"], "minimum": 1000000, "maximum": 6000000000},
+        "target_capacity_rejections": {"type": "integer", "minimum": 0},
+        "target_updates": {
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["target_id", "frequency_hz", "first_seen", "last_seen", "seen_in_dwells", "signal_on_ms", "complete", "peak_power_dbfs", "modulation_guess", "decision_reason", "inspection_window_ms"],
+            "properties": {
+              "target_id": {"type": "integer", "minimum": 1, "maximum": 32},
+              "frequency_hz": {"type": "integer", "minimum": 1000000, "maximum": 6000000000},
+              "first_seen": {"type": "number", "minimum": 0},
+              "last_seen": {"type": "number", "minimum": 0},
+              "seen_in_dwells": {"type": "integer", "minimum": 1},
+              "signal_on_ms": {"type": "number", "minimum": 0, "maximum": 18000000},
+              "complete": {"type": "boolean"},
+              "peak_power_dbfs": {"type": "number"},
+              "modulation_guess": {"enum": ["UNKNOWN", "OOK_LIKE", "FSK_LIKE", "AM_LIKE", "FM_LIKE"]},
+              "decision_reason": {"enum": ["not_inspected", "on_off_with_stable_carrier", "two_frequency_levels", "periodic_envelope_stable_carrier", "continuous_frequency_variation", "insufficient_structure", "insufficient_samples", "low_level", "channel_edge", "nonfinite_input", "sample_gap", "clipping", "capture_error"]},
+              "inspection_window_ms": {"type": "number", "minimum": 0, "maximum": 330}
+            }
+          }
+        }
+      }
+    },
+    "wide_followup": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["frequency_hz", "span_hz", "fft_bin_width_hz", "processed_frames", "valid_frames", "sample_gaps", "invalid_frames", "clipped_samples", "mean_noise_floor_dbfs", "truncated", "valid", "components", "pairs"],
+      "properties": {
+        "frequency_hz": {"type": "integer", "minimum": 1000000, "maximum": 6000000000},
+        "span_hz": {"const": 200000},
+        "fft_bin_width_hz": {"type": "number", "exclusiveMinimum": 0},
+        "processed_frames": {"type": "integer", "minimum": 1},
+        "valid_frames": {"type": "integer", "minimum": 0},
+        "sample_gaps": {"type": "integer", "minimum": 0},
+        "invalid_frames": {"type": "integer", "minimum": 0},
+        "clipped_samples": {"type": "integer", "minimum": 0},
+        "mean_noise_floor_dbfs": {"type": "number"},
+        "truncated": {"type": "boolean"},
+        "valid": {"type": "boolean"},
+        "components": {
+          "type": "array", "maxItems": 5,
+          "items": {
+            "type": "object", "additionalProperties": false,
+            "required": ["frequency_hz", "peak_power_dbfs", "frame_hits", "detected_time_ms", "first_seen", "last_seen"],
+            "properties": {
+              "frequency_hz": {"type": "integer", "minimum": 1000000, "maximum": 6000000000},
+              "peak_power_dbfs": {"type": "number"},
+              "frame_hits": {"type": "integer", "minimum": 1},
+              "detected_time_ms": {"type": "number", "exclusiveMinimum": 0},
+              "first_seen": {"type": "number", "minimum": 0},
+              "last_seen": {"type": "number", "minimum": 0}
+            }
+          }
+        },
+        "pairs": {
+          "type": "array", "maxItems": 10,
+          "items": {
+            "type": "object", "additionalProperties": false,
+            "required": ["first_frequency_hz", "second_frequency_hz", "coincident_frames", "overlap_of_less_frequent"],
+            "properties": {
+              "first_frequency_hz": {"type": "integer", "minimum": 1000000, "maximum": 6000000000},
+              "second_frequency_hz": {"type": "integer", "minimum": 1000000, "maximum": 6000000000},
+              "coincident_frames": {"type": "integer", "minimum": 0},
+              "overlap_of_less_frequent": {"type": "number", "minimum": 0, "maximum": 1}
+            }
+          }
+        }
+      }
+    },
+    "candidates": {
+      "type": "array",
+      "maxItems": 8,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["observation_id", "frequency_hz", "first_seen", "last_seen", "detected_time_ms", "detection_count", "mean_bandwidth_hz", "peak_power_dbfs", "mean_noise_floor_dbfs", "activity", "modulation_guess"],
+        "properties": {
+          "observation_id": {"type": "integer", "minimum": 1},
+          "frequency_hz": {"type": "integer", "minimum": 0, "maximum": 6000000000},
+          "first_seen": {"type": "number", "minimum": 0},
+          "last_seen": {"type": "number", "minimum": 0},
+          "detected_time_ms": {"type": "number", "exclusiveMinimum": 0},
+          "detection_count": {"type": "integer", "minimum": 1},
+          "mean_bandwidth_hz": {"type": "integer", "minimum": 0},
+          "peak_power_dbfs": {"type": "number"},
+          "mean_noise_floor_dbfs": {"type": "number"},
+          "activity": {"enum": ["brief", "intermittent", "sustained"]},
+          "modulation_guess": {"const": "UNKNOWN"}
+        }
+      }
+    }
+  }
+}

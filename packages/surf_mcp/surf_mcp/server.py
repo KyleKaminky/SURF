@@ -1,19 +1,36 @@
 from __future__ import annotations
 
+import asyncio
 import os
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, ParamSpec, TypeVar, cast
 
 from surf_analysis import SQLiteEventRepository
+from surf_analysis.observation_store import ObservationRepository
+from surf_analysis.watch import FrequencyWatch
 
+from .collector import observation_db_path
+from .controller import ReceiverController
 from .survey_manager import SurveyManager, SurveyRequest
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_DB_PATH = REPO_ROOT / ".surf" / "surf.sqlite3"
 
 repository = SQLiteEventRepository(os.environ.get("SURF_DB_PATH", DEFAULT_DB_PATH))
+observation_repository = ObservationRepository(observation_db_path())
 survey_manager = SurveyManager(repository=repository, repo_root=REPO_ROOT)
+receiver_controller = ReceiverController(observation_repository)
+
+
+@asynccontextmanager
+async def lifespan(_: Any) -> AsyncIterator[None]:
+    try:
+        yield None
+    finally:
+        await asyncio.to_thread(receiver_controller.close)
+
 
 FastMCPServer: Any
 try:
@@ -26,7 +43,7 @@ else:
 P = ParamSpec("P")
 R = TypeVar("R")
 
-mcp: Any | None = FastMCPServer("SURF") if FastMCPServer is not None else None
+mcp: Any | None = FastMCPServer("SURF", lifespan=lifespan) if FastMCPServer is not None else None
 
 
 def mcp_tool(func: Callable[P, R]) -> Callable[P, R]:
@@ -36,14 +53,281 @@ def mcp_tool(func: Callable[P, R]) -> Callable[P, R]:
 
 
 @mcp_tool
+def start_monitoring(
+    center_freq_hz: int,
+    duration_seconds: float = 60,
+    source: str = "hackrf-native",
+) -> dict[str, Any]:
+    """Start receive-only fixed-band monitoring, at most one hour; returns a run_id.
+
+    Uses 8 MS/s, with filter-edge and DC exclusions. Source can be simulated.
+    Rejects overlapping receiver work. No raw IQ is stored. Ends on server shutdown.
+    """
+    return receiver_controller.start_monitoring(center_freq_hz, duration_seconds, source)
+
+
+@mcp_tool
+def stop_monitoring(run_id: str) -> dict[str, Any]:
+    """Request cancellation by run_id; poll get_monitoring_status for terminal status."""
+    return receiver_controller.stop_monitoring(run_id)
+
+
+@mcp_tool
+def get_monitoring_status(run_id: str) -> dict[str, Any]:
+    """Read a retained session's health and watch rule, even after capture has stopped."""
+    return receiver_controller.status(run_id)
+
+
+@mcp_tool
+def start_frequency_watch(
+    frequency_hz: int,
+    duration_seconds: float = 1200,
+    tolerance_hz: int = 25_000,
+    min_peak_power_dbfs: float = -60.0,
+    min_detected_ms: float = 5.0,
+    cooldown_seconds: float = 10.0,
+    source: str = "hackrf-native",
+) -> dict[str, Any]:
+    """Start an exclusive, receive-only frequency watch lasting at most one hour.
+
+    Match the track's mean frequency, cumulative detected time, and peak-bin power.
+    Not continuous above-threshold duration or calibrated energy. One alert per
+    retained track, with cooldown between tracks. Poll list_watch_alerts; no push delivery.
+    Tuning is offset to avoid the DC mask. Simulation never implies real RF evidence.
+    """
+    rule = FrequencyWatch(
+        frequency_hz, tolerance_hz, min_peak_power_dbfs, min_detected_ms, cooldown_seconds
+    )
+    return receiver_controller.start_frequency_watch(rule, duration_seconds, source)
+
+
+@mcp_tool
+def list_watch_alerts(limit: int = 50, run_id: str | None = None) -> dict[str, Any]:
+    """Get bounded stored trigger evidence, optionally for one monitoring run_id."""
+    return observation_repository.list_alerts(limit, run_id)
+
+
+@mcp_tool
+def start_signal_inspection(
+    frequency_hz: int,
+    duration_seconds: float = 15,
+    channel_bandwidth_hz: int = 20000,
+    source: str = "hackrf-native",
+    simulated_inspection_kind: str | None = None,
+) -> dict[str, Any]:
+    """Inspect one narrow channel for 0.1-30 seconds; returns a monitoring run_id.
+
+    Reserves the receiver exclusively. Rust keeps a bounded rolling window and
+    returns only lossy diagnostic aggregates from the strongest examined window.
+    Poll get_monitoring_status, then get_signal_inspection. No raw IQ is exposed.
+    Simulation defaults to known OOK; optional kind can be ook, fsk, am, fm,
+    bpsk, carrier, or noise, and is rejected for hardware. Fixture truth is
+    recorded in session settings; simulation is not hardware evidence.
+    """
+    return receiver_controller.start_signal_inspection(
+        frequency_hz,
+        duration_seconds,
+        channel_bandwidth_hz,
+        source,
+        simulated_inspection_kind,
+    )
+
+
+@mcp_tool
+def get_signal_inspection(run_id: str) -> dict[str, Any]:
+    """Get bounded channel diagnostics and provisional OOK_LIKE/FSK_LIKE/UNKNOWN evidence.
+
+    Carrier centering does not recover symbol timing. Density grids are not decoded
+    constellations. Coarse traces can average out modulation transitions; numerical
+    features use finer internal samples. Check carrier_estimate_valid and session
+    health. No match proves neither silence nor a device identity.
+    """
+    return observation_repository.get_inspection(run_id)
+
+
+@mcp_tool
+def start_wide_inspection(
+    frequency_hz: int,
+    duration_seconds: float = 60,
+    span_hz: int = 200_000,
+    source: str = "hackrf-native",
+    tuning_offset_hz: int | None = None,
+) -> dict[str, Any]:
+    """Inspect a 100-200 kHz span for co-occurring spectral components.
+
+    Exclusive, receive-only fixed tuning for 1-300 seconds. Poll
+    get_monitoring_status, then get_wide_inspection. Reports bounded frame-level
+    peak and overlap aggregates; it does not classify modulation or export IQ.
+    Use opposite +/-500 kHz tuning offsets in separate captures to test whether
+    features stay at an absolute RF frequency or follow the receiver tuning.
+    """
+    return receiver_controller.start_wide_inspection(
+        frequency_hz, duration_seconds, span_hz, source, tuning_offset_hz
+    )
+
+
+@mcp_tool
+def get_wide_inspection(run_id: str) -> dict[str, Any]:
+    """Get wide spectral components, overlap, and available episode evidence.
+
+    Matching timing supports a shared event hypothesis, not one transmitter,
+    a modulation family, or device identity. Check receiver health and valid.
+    """
+    return observation_repository.get_wide_inspection(run_id)
+
+
+@mcp_tool
+def get_signal_episodes(run_id: str, limit: int = 50, offset: int = 0) -> dict[str, Any]:
+    """Page through metadata-only activity episodes from a sweep or wide inspection.
+
+    Wide v3 reports have observed-frame timing and an episode span peak, but
+    their segmentation remains coarse. Older reports retain coarse timing and
+    run-level component peaks. Adaptive sweep target links can be retrospective
+    frequency associations, not device IDs. New adaptive dwell reports can
+    include episode-specific, provisional modulation from bounded scan/hold windows;
+    older reports abstain. Episodes are not devices or decoded traffic.
+    """
+    return observation_repository.signal_episodes(run_id, limit, offset)
+
+
+@mcp_tool
+def start_native_sweep(
+    start_freq_hz: int,
+    end_freq_hz: int,
+    duration_seconds: float = 1200,
+    dwell_seconds: float = 2,
+    source: str = "hackrf-native",
+    sample_rate_hz: int = 8_000_000,
+) -> dict[str, Any]:
+    """Start a bounded, receive-only direct-HackRF sweep; returns a monitoring run_id.
+
+    One radio visits overlapping tunings sequentially. Rust emits at most eight
+    structured candidates per dwell, never raw IQ or automatic modulation claims.
+    Duration is 1-1800 seconds and dwell is 1-10 seconds. Choose 8 or 20
+    MS/s; 8 MS/s remains the default. Poll get_native_sweep_status; partial
+    coverage and receiver health are explicit.
+    """
+    return receiver_controller.start_native_sweep(
+        start_freq_hz, end_freq_hz, duration_seconds, dwell_seconds, source, sample_rate_hz
+    )
+
+
+@mcp_tool
+def start_adaptive_sweep(
+    start_freq_hz: int,
+    end_freq_hz: int,
+    duration_seconds: float = 1200,
+    scan_seconds: float = 0.5,
+    hold_seconds: float = 5,
+    target_signal_seconds: float = 5,
+    source: str = "hackrf-native",
+) -> dict[str, Any]:
+    """Sweep with short looks and bounded holds for credible narrow signals.
+
+    One HackRF revisits the range until the deadline. A target completes after
+    cumulative confirmed signal-on time reaches target_signal_seconds; idle
+    hold time does not count. Rust retains only bounded, temporary IQ and emits
+    structured dwell and target metadata. Modulation guesses are provisional,
+    and UNKNOWN means insufficient evidence. Use get_native_sweep_results for
+    progress, health, coverage, targets, and provisional signal families.
+    8 MS/s only for this MVP.
+    """
+    return receiver_controller.start_adaptive_sweep(
+        start_freq_hz,
+        end_freq_hz,
+        duration_seconds,
+        scan_seconds,
+        hold_seconds,
+        target_signal_seconds,
+        source,
+    )
+
+
+@mcp_tool
+def get_native_sweep_status(run_id: str) -> dict[str, Any]:
+    """Get sweep progress and health; a running process is not proof of coverage."""
+    return observation_repository.sweep_status(run_id)
+
+
+@mcp_tool
+def get_native_sweep_results(run_id: str) -> dict[str, Any]:
+    """Get targets, provisional signal families, wide follow-ups, and coverage.
+
+    The radio cannot listen everywhere simultaneously. Candidate bins are not
+    devices and remain UNKNOWN. Wide follow-ups show spectral components and
+    same-frame overlap, not modulation or device identity. Signal families use
+    repeated aligned target timing or wide same-frame evidence; they are not
+    emitters. Health caveats flag drops and intermittent coverage. Adaptive
+    target modulation comes from a short Rust-only inspection; UNKNOWN is an
+    abstention.
+    """
+    return observation_repository.sweep_results(run_id)
+
+
+@mcp_tool
+def list_native_sweep_dwells(run_id: str, limit: int = 20, offset: int = 0) -> dict[str, Any]:
+    """Page through retained per-tuning coverage and health, without sample data."""
+    return observation_repository.sweep_dwells(run_id, limit, offset)
+
+
+@mcp_tool
+def stop_native_sweep(run_id: str) -> dict[str, Any]:
+    """Request sweep cancellation; poll status until terminal."""
+    observation_repository.sweep_status(run_id)
+    return receiver_controller.stop_monitoring(run_id)
+
+
+@mcp_tool
 def list_recent_events(limit: int = 50) -> list[dict[str, Any]]:
-    """List recent structured RF events observed by SURF."""
+    """List legacy frame events; use list_recent_observations for the current collector."""
     return repository.recent_events(limit)
 
 
 @mcp_tool
+def get_receiver_status() -> dict[str, Any]:
+    """Get observation collector freshness, tuning settings, and capture health.
+
+    A live process without verified samples is not proof of a quiet RF environment.
+    """
+    return observation_repository.receiver_status()
+
+
+@mcp_tool
+def list_active_signals(limit: int = 50) -> dict[str, Any]:
+    """Get recently updated confirmed tracks from a fresh running capture, not device IDs."""
+    return observation_repository.active(limit)
+
+
+@mcp_tool
+def list_recent_observations(limit: int = 50, since_seconds: float = 3600) -> dict[str, Any]:
+    """Get bounded latest track snapshots, including short completed activities.
+
+    Counts are cumulative per track; modulation is UNKNOWN until classified.
+    """
+    return observation_repository.recent(limit, since_seconds)
+
+
+@mcp_tool
+def get_observation_band_summary(
+    start_freq_hz: int, end_freq_hz: int, since_seconds: float = 300
+) -> dict[str, Any]:
+    """Summarize retained observation metadata by source without double-counting updates.
+
+    Simulated and real sources are separate. dBFS peak power is not calibrated energy.
+    Missing observations do not prove coverage or silence.
+    """
+    return observation_repository.band_summary(start_freq_hz, end_freq_hz, since_seconds)
+
+
+@mcp_tool
+def get_observation_storage_status() -> dict[str, Any]:
+    """Report metadata retention limits and pruning counts; raw IQ is never stored."""
+    return observation_repository.storage_status()
+
+
+@mcp_tool
 def get_band_summary(band: str) -> dict[str, Any]:
-    """Summarize recent structured events in a named ISM band."""
+    """Summarize legacy frame events; use get_observation_band_summary for the collector."""
     bands = {
         "433": (433_000_000, 435_000_000),
         "915": (902_000_000, 928_000_000),
@@ -72,7 +356,11 @@ def start_survey(
     dc_suppression_bins: int = 5,
     hackrf_transfer_path: str = "/opt/local/bin/hackrf_transfer",
 ) -> dict[str, Any]:
-    """Start a background RF survey job over a frequency range."""
+    """Legacy CLI frame-event survey; use start_native_sweep for bounded long scans.
+
+    This compatibility path retains every frame event without the native sweep's
+    dwell, coverage, and storage bounds. It does not classify modulation.
+    """
     request = SurveyRequest(
         start_freq_hz=start_freq_hz,
         end_freq_hz=end_freq_hz,
