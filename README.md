@@ -4,6 +4,18 @@ Signal Understanding & Radio Forensics.
 
 SURF is an event-driven RF observability system. The Rust layer keeps raw IQ local to the DSP process, reduces it into structured RF events, and emits newline-delimited JSON. Python analysis consumes those events for clustering and history. The MCP layer exposes only structured summaries to an LLM analyst.
 
+## Product Direction
+
+SURF is growing into a conversational RF observatory that combines trustworthy
+signal observations with selective protocol decoding, personal investigation,
+watches, and historical comparison.
+
+Read the [product specification](docs/product-spec.md) for the intended user
+experience, requirements, current milestone, acceptance gates, and deferred
+ideas. It guides development priorities; the implementation notes below
+describe what exists today. Coding contributors should also read
+[AGENTS.md](AGENTS.md).
+
 ## MVP Architecture
 
 ```text

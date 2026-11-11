@@ -1,5 +1,9 @@
 # SURF Architecture
 
+The [product specification](product-spec.md) defines product scope, current
+priorities, and acceptance gates. This document describes implementation and
+earlier prototype delivery notes; use the specification for development order.
+
 SURF is intentionally layered so high-volume, privacy-sensitive RF data is reduced before it reaches analysis or LLM tooling.
 
 ## Layer 1: Rust DSP
