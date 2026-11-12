@@ -1,6 +1,6 @@
 # SURF Product Specification
 
-Updated: 2026-11-11
+Updated: 2026-11-12
 
 SURF is a conversational RF observatory. A user should be able to discover nearby
 radio activity, understand supported signals, investigate unfamiliar activity,
@@ -101,10 +101,13 @@ ways to present the same retained evidence, not prerequisites for a new app shel
 
 ## Delivery order and acceptance gates
 
-**Current focus: M1, prove the existing observe and investigate workflow.**
-Substantial capture, observation, inspection, watch, and sweep code already
-exists. Close demonstrated user-facing and validation gaps; do not rebuild those
-systems or mark this milestone complete solely because tools or tests exist.
+**Current focus: M2, choose one useful decoded-signal workflow.**
+M1 acceptance is complete for the tested HackRF One configuration, based on
+connected-chat and live hardware evidence recorded below. Preserve the accepted
+observation, inspection, ownership, and uncertainty behavior. Begin M2 device and
+decoder selection in a fresh development chat; the specific device is not yet
+chosen. Do not expand protocol scope or start another hardware capture without
+the user's direction.
 
 Milestones below are the default priority order. Later code may already exist;
 retain it, but do not expand its scope at the expense of the current gate.
@@ -132,6 +135,57 @@ Acceptance:
 - Demonstrate missing/busy hardware, disconnect, and no-detection outcomes. The
   user can tell what happened and can start a new session after cleanup.
 
+**Acceptance status, 2026-11-11:** The fresh canonical MCP server and retained
+simulated results have been verified through the chat client. A live 20-minute
+300–450 MHz sweep at 8 MS/s completed with 470 of 470 healthy dwells, full
+ever-visited coverage, and zero reported host queue drops or discontinuities.
+An equivalent requested sweep was cancelled after 26 seconds; 10 healthy dwells
+gave 17.7695% ever-visited coverage, and its final partial dwell was excluded.
+A 30-minute fixed receive soak at 304.5 MHz and 8 MS/s completed with verified
+sample flow, zero reported host queue drops or discontinuities, and sampled Rust
+RSS of 5.7–8.4 MiB. A subsequent 10-second receive session reopened and
+completed. Busy rejection and a healthy session with no confirmed observations
+were also demonstrated. A live follow-up of a retained 352.000 MHz sweep
+candidate completed with `UNKNOWN` modulation and `insufficient_structure`;
+the separate capture does not establish the same emitter. Guided receiver
+setup subsequently passed through chat with fresh canonical Python source and
+the verified current executable: readiness identified a HackRF One, a 10-second
+304.5 MHz receive session completed with verified sample flow and zero reported
+host queue drops or discontinuities, a concurrent readiness request returned
+busy, and readiness succeeded again after completion. Its 154 brief `UNKNOWN`
+observations do not identify devices or decoded messages. M1 remained open for
+a controlled current-policy three-press test and physical missing/disconnect
+recovery. See the
+[native sweep acceptance record](native-sweeps.md#m1-acceptance-evidence).
+
+**Acceptance status, 2026-11-12:** A current-policy controlled remote test
+retained three separate bursts near 303.980 MHz with timings consistent with
+the agreed presses and healthy sample flow. Press timing is approximate.
+An idle USB unplug returned `no_device` and reconnection restored `ready`.
+A live USB unplug ended reception with `failed` after 8.5 seconds. SURF retained
+partial observations with the failed capture status and released the receiver.
+After reconnection, a 10-second run verified sample flow and release. The live
+failure reported a generic error, and final receiver counters were unavailable.
+M1 acceptance passed for the tested HackRF One configuration. Closeout review
+confirmed the retained terminal statuses and partial observations; all 16 recorded
+code/test fingerprints still match the version with 155 passing Python tests and
+67 passing Rust tests. Those automated results remain separate from the live
+chat acceptance. The first disconnect attempt did not exercise USB removal;
+only the subsequently authorized, confirmed unplug closes that gate.
+See the [native sweep acceptance record](native-sweeps.md#m1-acceptance-evidence)
+and local `.surf/acceptance/m1-final-hardware-checks-2026-11-12.json`.
+
+**Carried-forward diagnostics issue:** The confirmed live unplug in run
+`e9e1786d2c1245bab24bfa765c79b883` produced a generic collection `RuntimeError`
+and no final receiver summary. It retained 13 observations through about 7.94
+seconds, ended `failed` after 8.5 seconds, and released ownership. This is a
+post-M1 diagnostic improvement, not an unclosed receiver-recovery gate. A future
+fix should provide bounded structured failure reasons where supported and make
+unavailable final health explicit, while retaining partial results, failed status,
+and successful cleanup/reopen. Do not infer the failure cause from a generic
+exit or invent final coverage/loss counters. Verify the change with automated
+failure fixtures before requesting any additional live capture.
+
 Do not require protocol decoding, automatic identity, a new frontend, generalized
 scheduling, or additional modulation families to finish this milestone.
 
@@ -143,6 +197,17 @@ Start with one known ISM sensor/device protocol relevant to the existing setup.
 Evaluate an established decoder such as `rtl_433` and AetherLink's integration
 patterns before building a new protocol stack. Verify the exact receiver/backend
 combination; advertised HackRF support does not imply every decoder supports it.
+
+**Smallest next task, in the next development chat:** identify one user-owned
+device by model/FCC ID and assess one existing decoder path for that protocol.
+Produce a device/protocol choice, evidence for the exact HackRF/backend
+combination, and a reproducible offline fixture with expected useful decoded
+fields and provenance. This defines the first integration task; do not begin a
+general decoder framework or assume the fan remote's protocol from its frequency.
+Device selection remains a user decision. This planning step needs no hardware
+capture. The current Rust IQ boundary remains unchanged; any decoder needing
+another process to own IQ requires an explicit architecture/ownership decision
+before integration, with no raw IQ passed through Python, MCP, or the LLM.
 
 Acceptance: observe and decode a known test device, present useful validated
 fields with provenance, retain the observation/decoded-record association, and
@@ -219,12 +284,13 @@ Revisit these only when a current acceptance gate or explicit user request needs
 
 ## Implementation baseline and references
 
-As of 2026-11-11, the reviewed SURF implementation includes native HackRF receive,
+As of 2026-11-12, the reviewed SURF implementation includes native HackRF receive,
 bounded observation storage, MCP control, fixed/adaptive sweeps, narrow/wide
-inspection, signal episodes/families, and recorded watch alerts. Protocol
-enrichment, persistent personal labels, delivered notifications, and automated
-historical comparison remain target capabilities. Existing short live tests do
-not close all current hardware or desktop-client acceptance gates.
+inspection, signal episodes/families, guided receiver setup, and recorded watch
+alerts. M1 acceptance is complete for the tested HackRF One setup, with the
+recorded timing, coverage, host-loss-accounting, and failure-diagnostic limits.
+Protocol enrichment, persistent personal labels, delivered notifications, and
+automated historical comparison remain target capabilities.
 
 - [Architecture and implementation notes](architecture.md)
 - [Receiver validation and limitations](receiver.md)

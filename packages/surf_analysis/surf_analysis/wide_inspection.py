@@ -6,7 +6,13 @@ import json
 from typing import Any
 
 from .episodes import _active_windows
-from .observations import MAX_LINE_BYTES, identifier, integer, number
+from .observations import MAX_LINE_BYTES, identifier, integer, number, require_metadata_schema
+
+WIDE_INSPECTION_SCHEMAS = (
+    "surf.wide_inspection.v1",
+    "surf.wide_inspection.v2",
+    "surf.wide_inspection.v3",
+)
 
 FIELDS = {
     "schema_version",
@@ -65,14 +71,8 @@ EPISODE_FIELDS = {
 def validate_wide_inspection(payload: Any) -> dict[str, Any]:
     if not isinstance(payload, dict):
         raise ValueError("expected only wide spectral aggregate fields")
+    version = require_metadata_schema(payload, WIDE_INSPECTION_SCHEMAS)
     data = dict(payload)
-    version = data.get("schema_version")
-    if version not in (
-        "surf.wide_inspection.v1",
-        "surf.wide_inspection.v2",
-        "surf.wide_inspection.v3",
-    ):
-        raise ValueError("invalid wide inspection schema or method")
     v3 = version == "surf.wide_inspection.v3"
     has_timeline = version in ("surf.wide_inspection.v2", "surf.wide_inspection.v3")
     if set(data) != (V3_FIELDS if v3 else V2_FIELDS if has_timeline else FIELDS):

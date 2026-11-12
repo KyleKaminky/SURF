@@ -18,6 +18,7 @@ from surf_analysis.sweep import plan_centers
 from surf_analysis.watch import FrequencyWatch
 
 from .collector import REPO_ROOT, CaptureReservation, collect, observation_db_path, reserve_capture
+from .receiver_readiness import ReceiverSource, check_receiver
 
 MAX_MONITOR_SECONDS = 3600
 
@@ -37,6 +38,12 @@ class ReceiverController:
         self._stop = threading.Event()
         self._run_id: str | None = None
         self._closed = False
+
+    def check_receiver(self, source: ReceiverSource = "hackrf-native") -> dict[str, Any]:
+        with self._mutex:
+            if self._closed:
+                raise RuntimeError("receiver controller is closed")
+        return check_receiver(self.binary, source, self.lock_path)
 
     def start_monitoring(
         self,

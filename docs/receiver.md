@@ -93,18 +93,26 @@ plus a fixed tone after 1,000 warm-up frames. It excludes capture, conversion, J
 storage, and classification. This is a single before/after measurement, not a
 guarantee of sustained receiver throughput. Repeat on the target machine.
 
-## Hardware Acceptance Still Required
+## Hardware Acceptance
 
 The native backend subsequently passed a 30-second live receive test at 8 MS/s
 with zero reported host queue drops or sample discontinuities, followed by interrupt
 and immediate-reopen checks. A 45-second capture near 304 MHz observed three
 remote-correlated bursts. These tests used the original frame-event mode.
 Observation mode subsequently passed the controlled three-press test described in
-[signal observations](observations.md). The later confirmation filter still needs
-a live retest, and the 30-minute soak gate remains unverified; short tests do not
-establish long-term stability or device-side loss rates.
+[signal observations](observations.md). The later confirmation filter was
+exercised in the 2026-11-12 controlled chat test. A 30-minute fixed receive soak
+at 304.5 MHz and 8 MS/s completed with zero reported host queue drops or
+discontinuities, stable sampled Rust RSS, and a successful short reopen check. See the
+[M1 acceptance record](native-sweeps.md#m1-acceptance-evidence). Host queue
+accounting does not establish device-side loss rates.
 
-When connected, start with a short capture at 8 MS/s, then a 30-minute run:
+A live USB unplug through chat ended the capture with a failed status and
+released the receiver. A short capture verified sample flow after reconnection.
+The interrupted capture retained observation metadata and reported a generic
+error. Final receiver counters were unavailable.
+
+To repeat a soak, start with a short capture at 8 MS/s, then a 30-minute run:
 
 ```sh
 cargo build --release -p surf-rf
@@ -121,7 +129,7 @@ Zero detections alone is neither a failure nor proof of a quiet RF environment.
 
 ## Next Milestones
 
-1. Hardware acceptance, then bounded reconnect with explicit coverage gaps.
+1. Bounded reconnect with explicit coverage gaps.
 2. Validate the new multi-region observation tracker on hardware, then improve adaptive thresholds.
 3. Rust survey scheduling with retune settling, overlapping coverage, and SQLite batches.
 4. Actual MCP client integration against the persistent service, with job lifecycle tests.

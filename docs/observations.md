@@ -122,8 +122,9 @@ approximately 502 ms activities near 303.980 MHz. The weak 304 MHz peak remained
 separate, and there were no reported host drops, omitted regions, capacity
 evictions, or incomplete writes. The 100 schema-valid snapshots represented 56
 tracks, including 39 single-frame tracks. This motivated the confirmation policy.
-That test preceded confirmation filtering; the new policy is regression-tested
-but has not yet been validated in another controlled hardware run.
+That test preceded confirmation filtering. The current policy was subsequently
+exercised on hardware in the 2026-11-12
+[controlled chat test](native-sweeps.md#m1-acceptance-evidence).
 The confirmation change adds eight tests (38 Rust tests total), covering weak-blip
 suppression, short strong signals, retained first-seen times, tentative updates,
 sample gaps, eviction priority, and configuration/diagnostic behavior.

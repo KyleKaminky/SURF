@@ -21,7 +21,14 @@ from typing import Any
 
 from surf_analysis.inspection import SYNTHETIC_KINDS
 from surf_analysis.observation_store import ObservationRepository
-from surf_analysis.observations import MAX_LINE_BYTES, integer, number, validate_summary
+from surf_analysis.observations import (
+    MAX_LINE_BYTES,
+    UNSUPPORTED_METADATA_SCHEMA_ERROR,
+    UnsupportedMetadataSchema,
+    integer,
+    number,
+    validate_summary,
+)
 from surf_analysis.sweep import MAX_DWELLS, plan_centers
 from surf_analysis.watch import FrequencyWatch
 
@@ -209,7 +216,7 @@ def collect(
         run_id, command = reservation.run_id, reservation.command
         process: subprocess.Popen[bytes] | None = None
         summary: dict[str, Any] | None = None
-        failed = False
+        status = "failed"
         error: str | None = None
         inspection_received = False
         inspecting = "inspect_frequency_hz" in settings
@@ -222,6 +229,8 @@ def collect(
             assert process.stdout is not None and process.stderr is not None
             buffers = {"stdout": bytearray(), "stderr": bytearray()}
             stop_at: float | None = None
+            sent_stop_signal = False
+            received_output = False
             started = last_heartbeat = time.monotonic()
             with selectors.DefaultSelector() as selector:
                 for name, stream in (("stdout", process.stdout), ("stderr", process.stderr)):
@@ -234,6 +243,7 @@ def collect(
                     if stop.is_set() and stop_at is None:
                         if process.poll() is None:
                             process.send_signal(signal.SIGINT)
+                            sent_stop_signal = True
                         stop_at = now
                     if stop_at is not None and now - stop_at > 3:
                         raise RuntimeError("receiver did not stop within the shutdown budget")
@@ -251,6 +261,7 @@ def collect(
                             if buffer:
                                 raise ValueError("incomplete receiver output line")
                             continue
+                        received_output = True
                         buffer.extend(chunk)
                         while b"\n" in buffer:
                             line, _, rest = buffer.partition(b"\n")
@@ -289,19 +300,25 @@ def collect(
                         if len(buffer) > MAX_LINE_BYTES:
                             raise ValueError("receiver output exceeds line-size limit")
             code = process.wait(timeout=3)
-            if code != 0 or summary is None or summary["status"] == "failed":
+            if sent_stop_signal and code == -signal.SIGINT and not received_output:
+                # A requested stop can reach the child before its handler is installed.
+                status = "cancelled"
+            elif code != 0 or summary is None or summary["status"] == "failed":
                 raise RuntimeError("receiver failed or exited without a valid capture summary")
-            if summary["output_incomplete"] or summary["unwritten_final_observations"]:
+            elif summary["output_incomplete"] or summary["unwritten_final_observations"]:
                 raise RuntimeError("receiver reported incomplete observation output")
-            if (inspecting or wide_inspecting) and not inspection_received:
+            elif (inspecting or wide_inspecting) and not inspection_received:
                 raise RuntimeError("receiver exited without an inspection report")
-            if sweeping and (
+            elif sweeping and (
                 (summary["status"] == "completed" and not sweep_received)
                 or summary["processed_frames"] != sweep_frames
             ):
                 raise RuntimeError("receiver exited without complete sweep dwell records")
+            else:
+                status = str(summary["status"])
+        except UnsupportedMetadataSchema:
+            error = UNSUPPORTED_METADATA_SCHEMA_ERROR
         except (OSError, ValueError, RuntimeError, sqlite3.Error, subprocess.TimeoutExpired) as exc:
-            failed = True
             # Fixed diagnostic category only: untrusted output may contain arbitrary data.
             error = f"collection failed ({type(exc).__name__}); no raw diagnostics retained"
         finally:
@@ -316,12 +333,13 @@ def collect(
                 for pipe in (process.stdout, process.stderr):
                     if pipe is not None:
                         pipe.close()
-            status = "failed" if failed else str(summary["status"]) if summary else "failed"
             try:
                 repository.finish_capture(run_id, status, summary, error)
             except (ValueError, sqlite3.Error):
                 repository.finish_capture(
-                    run_id, "failed", error="invalid or unstorable capture summary"
+                    run_id,
+                    "failed",
+                    error=error or "invalid or unstorable capture summary",
                 )
         return repository.receiver_status(run_id)
 

@@ -10,11 +10,11 @@ use clap::Parser;
 use config::{Cli, OutputKind, SourceKind};
 use control::CaptureControl;
 use io_control::{write_event, NonblockingFd};
-use native::NativeSource;
+use native::{NativeSource, ReceiverProbe};
 use rustfft::num_complex::Complex32;
 use source::{HackrfCliSource, IqSource, SimulatedInspectionKind, SimulatedSource};
 use std::{
-    io,
+    io::{self, Write},
     os::fd::AsRawFd,
     sync::atomic::Ordering,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -61,6 +61,17 @@ fn main() -> Result<()> {
         .init();
     let cli = Cli::parse();
     validate_cli(&cli)?;
+    if matches!(cli.output, OutputKind::ReceiverCheck) {
+        let probe = match cli.source {
+            SourceKind::HackrfNative => ReceiverProbe::native(cli.hackrf_library.as_deref()),
+            SourceKind::Simulated => ReceiverProbe::simulated(),
+            SourceKind::Hackrf => {
+                anyhow::bail!("receiver check requires native or simulated source")
+            }
+        };
+        writeln!(io::stdout().lock(), "{}", serde_json::to_string(&probe)?)?;
+        return Ok(());
+    }
     let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let signal_flag = cancelled.clone();
     ctrlc::set_handler(move || signal_flag.store(true, Ordering::Relaxed))?;

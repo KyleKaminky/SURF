@@ -118,4 +118,6 @@ pub enum OutputKind {
     Inspection,
     WideInspection,
     Sweep,
+    /// Check receiver access without starting a stream.
+    ReceiverCheck,
 }

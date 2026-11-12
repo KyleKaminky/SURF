@@ -64,7 +64,29 @@ PATH, or replace it with its absolute path:
 }
 ```
 
-Replace `/absolute/path/to/SURF` with the repository's absolute path.
+Replace `/absolute/path/to/SURF` with the absolute path to the canonical
+checkout you built. In the configured chat client, ask “Which SURF runtime
+are you connected to? Use `get_runtime_info` and report the checkout, server
+instance ID and start time, receiver executable path and SHA-256, and whether
+`surf.sweep_dwell.v4` is supported.”
+
+Check that the checkout, Python executable, and receiver binary match the
+intended installation. The binary identity is the executable file observed at
+server startup. `server.source_sha256` fingerprints the source files of the
+loaded SURF Python modules at startup; neither digest establishes a Git build
+revision. `server.source_changed_since_start` reports whether those
+files have since changed, with `null` for an unavailable comparison. Use
+`get_receiver_status` for capture state and sample flow. If the runtime tool is
+missing or loaded Python source has changed, check the client configuration and
+reconnect to a fresh server; confirm a new instance ID and the intended source.
+
+Receiver checks and captures launch a new child from the configured executable
+path for each operation. Replacing only that executable leaves the server's
+startup hash unchanged. When the loaded Python source is fresh and required tools
+are available, verify the current file's path and SHA-256 separately and record
+both identities. A startup/current executable hash difference alone does not
+require restarting the server. Coordinate executable changes with receiver
+ownership so an active capture is not interrupted.
 
 The default observation database is `.surf/observations.sqlite3`. To use another
 location, set `SURF_OBSERVATION_DB_PATH` to the **same absolute path** for the
@@ -72,7 +94,26 @@ collector and MCP process (or use the collector's `--db` override). Both process
 must run on the host that owns the database. Do not point this at a legacy event
 database; the repository rejects unrelated tables rather than deleting them.
 
-New tools:
+## Check the Receiver
+
+In the configured chat client, ask “Check my HackRF and help me start a short
+receive session.” `check_receiver()` acquires the shared receiver lease and
+checks USB access without tuning or starting a capture. `ready` means SURF
+opened and released the device. The result includes `checked_at` as a UTC
+Unix timestamp, the board model when available, and the receive tasks SURF
+supports. Choose an antenna for the band you want to monitor. A receive
+session can verify sample flow and show
+which frequencies were monitored. Protocol decoding is reported separately and
+is currently unavailable.
+
+If SURF is busy, let the running task finish before retrying. A missing receiver
+executable, an unavailable libhackrf installation, and an absent HackRF have
+separate next steps. A USB or probe failure means SURF could not establish
+readiness. `check_receiver(source="simulated")` checks the local receiver
+executable with hardware-free simulation. Readiness checks create no retained
+capture. Use `get_receiver_status` to check sample flow after starting one.
+
+## Observation Tools
 
 | Tool | Purpose |
 | --- | --- |
@@ -89,6 +130,8 @@ New tools:
 | `stop_native_sweep(run_id)` | Request sweep cancellation |
 | `get_signal_inspection(run_id)` | Bounded aggregate diagnostics and provisional modulation evidence |
 | `get_signal_episodes(run_id, limit=50, offset=0)` | Paginated metadata-only activity windows from healthy sweep dwells or a wide inspection |
+| `get_runtime_info()` | Startup server and executable identity, source freshness, accepted receiver metadata schemas |
+| `check_receiver(source="hackrf-native")` | Current non-capturing readiness, receiver model, supported tasks, and next step |
 | `get_receiver_status()` | Collector freshness, tuning parameters, final health counters |
 | `list_active_signals(limit=50)` | Fresh active track updates, not device identities |
 | `list_recent_observations(limit=50, since_seconds=3600)` | Latest retained snapshot per track, including brief completed activities |
@@ -222,9 +265,9 @@ Power is peak-bin dBFS and its arithmetic mean, not dBm, integrated channel powe
 or calibrated energy. Observation modulation remains `UNKNOWN`. The separate
 [signal inspector](signal-inspection.md) provides experimental modulation evidence
 and filtered-window RMS power; do not conflate these power measurements.
-Storage does not invent a
-classifier. Track counts are not device counts. The next milestone is connecting
-the user's selected chat client, then adding alert delivery and coordinated surveys.
+Track counts describe observations. Follow the
+[native sweep walkthrough](native-sweeps.md#simulated-chat-walkthrough) to test
+M1 discovery and follow-up through the configured chat client.
 
 ## Verification
 
@@ -239,3 +282,20 @@ from a peer controller, missing/disconnected/stuck receivers, deadline enforceme
 MCP start/watch/query/stop and disconnect cleanup, alert cooldown/deduplication,
 retention, and additive migration of an existing metadata database. A real Rust
 simulator fixture is used to verify observation-to-alert ingestion without USB.
+
+For the M1 transport acceptance check, build the Rust receiver and run the
+dedicated tests from the canonical checkout:
+
+```sh
+cargo build --release -p surf-rf
+uv run --frozen pytest packages/surf_mcp/tests/test_runtime_acceptance.py
+```
+
+These tests require an executable Rust receiver. Set `SURF_RF_TEST_BINARY` to
+an absolute path for a fresh out-of-tree build. The tests use isolated databases
+and a shared test-only receiver lock. They exercise simulated discovery and
+inspection, exclusive ownership, partial cancellation, retrieval after restart,
+and safe recovery from an incompatible receiver metadata schema over MCP stdio.
+Record [natural-language chat acceptance](native-sweeps.md#simulated-chat-walkthrough)
+and [live hardware acceptance](product-spec.md#m1-reliable-observation-through-chat)
+separately.

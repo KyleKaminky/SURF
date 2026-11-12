@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import math
 import re
+from collections.abc import Collection
 from typing import Any
 
 MAX_LINE_BYTES = 16_384
+OBSERVATION_SCHEMAS = ("surf.signal_observation.v1",)
+UNSUPPORTED_METADATA_SCHEMA_ERROR = "Receiver emitted an unsupported metadata schema."
 FIELDS = set(
     """schema_version capture_id source observation_id state end_reason first_seen
 last_seen duration_ms detected_time_ms detection_count frequency_hz frequency_min_hz
@@ -41,12 +44,26 @@ def identifier(value: Any) -> str:
     return value
 
 
+class UnsupportedMetadataSchema(ValueError):
+    """The receiver named a schema outside this parser's allowlist."""
+
+
+def require_metadata_schema(payload: dict[str, Any], supported: Collection[str]) -> str:
+    schema = payload.get("schema_version")
+    if not isinstance(schema, str) or not schema:
+        raise ValueError("expected a metadata schema version")
+    if schema not in supported:
+        raise UnsupportedMetadataSchema(UNSUPPORTED_METADATA_SCHEMA_ERROR)
+    return schema
+
+
 def validate_observation(payload: Any) -> dict[str, Any]:
-    if not isinstance(payload, dict) or set(payload) != FIELDS:
+    if not isinstance(payload, dict):
+        raise ValueError("expected only the signal_observation.v1 metadata fields")
+    require_metadata_schema(payload, OBSERVATION_SCHEMAS)
+    if set(payload) != FIELDS:
         raise ValueError("expected only the signal_observation.v1 metadata fields")
     data = dict(payload)
-    if data["schema_version"] != "surf.signal_observation.v1":
-        raise ValueError("unsupported observation schema")
     identifier(data["capture_id"])
     if data["source"] not in ("hackrf", "simulated"):
         raise ValueError("invalid source")

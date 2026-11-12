@@ -9,8 +9,12 @@ from contextlib import contextmanager
 from pathlib import Path
 
 
+class ReceiverBusyError(RuntimeError):
+    """Another SURF operation holds the receiver lease."""
+
+
 @contextmanager
-def receiver_lease(path: Path | None = None) -> Iterator[None]:
+def receiver_lease(path: Path | None = None) -> Iterator[int]:
     path = path or Path(
         os.environ.get("SURF_RECEIVER_LOCK_PATH", Path.home() / ".surf" / "receiver.lock")
     )
@@ -21,8 +25,9 @@ def receiver_lease(path: Path | None = None) -> Iterator[None]:
         try:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
-            raise RuntimeError("receiver busy: another SURF operation owns the receiver") from exc
-        try:
-            yield
-        finally:
-            fcntl.flock(handle, fcntl.LOCK_UN)
+            raise ReceiverBusyError(
+                "receiver busy: another SURF operation owns the receiver"
+            ) from exc
+        # Closing the last reference releases flock. A probe can inherit the
+        # descriptor to keep ownership until it exits even if reaping is delayed.
+        yield handle.fileno()

@@ -66,19 +66,23 @@ frequency. A detector benchmark or a useful CLI alone does not meet that target.
 - Controlled live remote test: three presses produced three separate activities.
 - Configurable confirmation filtering with offline tests and explicit suppression counts.
 
-Known limitations: no validated modulation classifier, no device identification,
-unresolved overlapping signals, no long-duration hardware soak, and no learned
-background model. Confirmation filtering still needs a controlled live retest.
+Known limitations: modulation results remain provisional, device identity is
+unverified, overlapping signals can remain unresolved, and no learned background
+model is implemented. The current confirmation policy passed a controlled live
+retest, and the tested HackRF One setup completed the 30-minute receive soak.
+See the [M1 acceptance record](native-sweeps.md#m1-acceptance-evidence).
 
-### In Progress: One End-to-End Chat Query
+### Delivered: Observation Through Chat
 
 Implemented: a bounded observation SQLite repository, strict metadata ingestion,
 a supervised collector, MCP observation queries, and a receiver controller with
 bounded start/stop/status and frequency-watch tools. A per-user lease excludes
 overlapping collectors, monitoring sessions, and legacy surveys, including across
 databases. See [service setup](observation-service.md).
-The remaining user-facing gate is configuring the chosen chat application and
-validating the natural-language workflow there. The delivery requirements are:
+The observation workflow passed through the connected Codex chat on the tested
+HackRF One configuration. The final USB-disconnect test exposed a generic error
+and unavailable final health counters; the [product specification](product-spec.md)
+carries that diagnostic improvement forward. The delivered requirements are:
 
 1. Ingest `surf.signal_observation.v1`, upserting SQLite by `(capture_id, observation_id)`
    rather than adding cumulative snapshots. Preserve capture settings, coverage,
@@ -94,13 +98,16 @@ validating the natural-language workflow there. The delivery requirements are:
    chat client "what signals do you see?" It should report the observed frequency,
    timing, relative power, and UNKNOWN modulation from tools, with no manual log parsing.
 
-### Delivered Initial Native Sweeps; Then Historical Comparison
+### Delivered: Native Sweeps
 
 Implemented: a single exclusive receiver owner, bounded overlapping scan plans,
 retune settling, per-dwell coverage and health, cancellation, and persisted
-metadata. The first scheduler reopens direct RX at each dwell; optimizing retune
-overhead and validating a long hardware soak remain work. Compare equivalent
-observed bands/settings/time windows, not raw counts across unequal dwell times.
+metadata. The scheduler reopens direct RX at each dwell. The tested setup
+completed and cancelled a requested 20-minute sweep and passed a 30-minute fixed
+receive soak. Preserve the recorded per-dwell coverage and host-only loss limits.
+Compare equivalent observed bands/settings/time windows, not raw counts across
+unequal dwell times. Historical comparison follows the product specification's
+milestone order.
 A single HackRF cannot continuously watch all frequencies while sweeping; the
 coverage gaps and scheduling conflicts remain explicit.
 
@@ -114,7 +121,7 @@ thresholds, per-track deduplication, cooldown between tracks, and bounded record
 alerts. Matching uses cumulative metadata, not payload decoding. Conflicting work
 is rejected, not time-shared. Watches end when their owning MCP server closes normally.
 
-Remaining: multi-rule scheduling, long-duration hardware testing, and alert delivery.
+Remaining: multi-rule scheduling, watch-specific hardware acceptance, and alert delivery.
 Choose and test an actual delivery mechanism supported by the selected chat client;
 an MCP tool alone does not guarantee unsolicited user notifications. Define how
 watches can share time with surveys before allowing simultaneous receiver jobs.

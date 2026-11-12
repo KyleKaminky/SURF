@@ -15,7 +15,14 @@ from typing import Any
 from .episodes import MAX_EPISODE_PAGE, sweep_episodes, wide_episodes
 from .families import derive_signal_families
 from .inspection import SYNTHETIC_KINDS, validate_inspection
-from .observations import identifier, integer, number, validate_observation, validate_summary
+from .observations import (
+    UNSUPPORTED_METADATA_SCHEMA_ERROR,
+    identifier,
+    integer,
+    number,
+    validate_observation,
+    validate_summary,
+)
 from .sweep import MAX_RETAINED_DWELLS, plan_centers, validate_sweep_dwell
 from .watch import FrequencyWatch
 from .wide_inspection import validate_wide_inspection
@@ -910,8 +917,17 @@ class ObservationRepository:
         if row is None:
             if run_id is not None:
                 raise ValueError("unknown or expired monitoring session")
-            return {"status": "not_monitored", "monitoring": False}
+            return {"status": "not_monitored", "monitoring": False, "failure": None}
         data = dict(row)
+        data["failure"] = (
+            {
+                "code": "unsupported_metadata_schema",
+                "message": UNSUPPORTED_METADATA_SCHEMA_ERROR,
+                "next_step": "Rebuild surf-rf, then restart the MCP server.",
+            }
+            if data["error"] == UNSUPPORTED_METADATA_SCHEMA_ERROR
+            else None
+        )
         data["watch"] = (
             {"watch_id": watch["watch_id"], **json.loads(watch["rule"])}
             if watch is not None
@@ -920,7 +936,8 @@ class ObservationRepository:
         data["stop_requested"] = bool(data["stop_requested"])
         data["settings"] = json.loads(data["settings"])
         data["summary"] = json.loads(data["summary"]) if data["summary"] else None
-        age = now - data["heartbeat"]
+        # A collector can publish a heartbeat after the pre-query pruning timestamp.
+        age = self.clock() - data["heartbeat"]
         data["monitoring"] = data["status"] == "running" and 0 <= age <= FRESH_SECONDS
         if data["status"] == "running" and not data["monitoring"]:
             data["status"] = "stale"

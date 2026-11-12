@@ -6,7 +6,7 @@ import json
 from typing import Any
 
 from .inspection import REASONS
-from .observations import MAX_LINE_BYTES, identifier, integer, number
+from .observations import MAX_LINE_BYTES, identifier, integer, number, require_metadata_schema
 
 DC_GUARD_HZ = 50_000
 EDGE_GUARD_HZ = 200_000
@@ -14,6 +14,9 @@ MAX_CENTERS = 256
 MAX_CANDIDATES = 8
 MAX_DWELLS = 1800
 MAX_RETAINED_DWELLS = 5000
+FIXED_SWEEP_SCHEMAS = ("surf.sweep_dwell.v1",)
+ADAPTIVE_SWEEP_SCHEMAS = ("surf.sweep_dwell.v2", "surf.sweep_dwell.v3", "surf.sweep_dwell.v4")
+EPISODE_MODULATION_SCHEMAS = ("surf.episode_modulation.v1",)
 
 CANDIDATE_FIELDS = {
     "observation_id",
@@ -143,11 +146,15 @@ def plan_centers(start_hz: int, end_hz: int, sample_rate_hz: int) -> tuple[list[
 
 def validate_sweep_dwell(payload: Any, settings: dict[str, Any]) -> dict[str, Any]:
     adaptive = "sweep_scan_seconds" in settings
-    version = payload.get("schema_version") if isinstance(payload, dict) else None
+    if not isinstance(payload, dict):
+        raise ValueError("expected only sweep dwell metadata fields")
+    version = require_metadata_schema(
+        payload, ADAPTIVE_SWEEP_SCHEMAS if adaptive else FIXED_SWEEP_SCHEMAS
+    )
     has_episode = adaptive and version == "surf.sweep_dwell.v4"
     has_wide = adaptive and (
         version == "surf.sweep_dwell.v3"
-        or (has_episode and isinstance(payload, dict) and "wide_followup" in payload)
+        or (has_episode and "wide_followup" in payload)
     )
     fields = (
         DWELL_FIELDS
@@ -155,15 +162,9 @@ def validate_sweep_dwell(payload: Any, settings: dict[str, Any]) -> dict[str, An
         | ({"wide_followup"} if has_wide else set())
         | ({"episode_modulations"} if has_episode else set())
     )
-    if not isinstance(payload, dict) or set(payload) != fields:
+    if set(payload) != fields:
         raise ValueError("expected only sweep dwell metadata fields")
     data = dict(payload)
-    allowed_versions = (
-        ("surf.sweep_dwell.v2", "surf.sweep_dwell.v3", "surf.sweep_dwell.v4")
-        if adaptive else ("surf.sweep_dwell.v1",)
-    )
-    if data["schema_version"] not in allowed_versions:
-        raise ValueError("unsupported sweep dwell schema")
     identifier(data["capture_id"])
     if data["source"] not in ("hackrf", "simulated"):
         raise ValueError("invalid sweep source")
@@ -343,10 +344,11 @@ def _validate_episode_modulations(items: Any, dwell: dict[str, Any]) -> None:
     candidates = {item["observation_id"]: item for item in dwell["candidates"]}
     seen: set[int] = set()
     for item in items:
-        if not isinstance(item, dict) or set(item) != EPISODE_MODULATION_FIELDS:
+        if not isinstance(item, dict):
             raise ValueError("invalid episode modulation fields")
-        if item["schema_version"] != "surf.episode_modulation.v1":
-            raise ValueError("unsupported episode modulation schema")
+        require_metadata_schema(item, EPISODE_MODULATION_SCHEMAS)
+        if set(item) != EPISODE_MODULATION_FIELDS:
+            raise ValueError("invalid episode modulation fields")
         observation_id = integer(item["observation_id"], "observation_id", 1, 10**12)
         candidate = candidates.get(observation_id)
         if candidate is None or observation_id in seen:

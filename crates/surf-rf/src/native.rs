@@ -9,7 +9,8 @@ use libloading::Library;
 use rustfft::num_complex::Complex32;
 use serde::Serialize;
 use std::{
-    ffi::{c_int, c_void},
+    ffi::{c_char, c_int, c_void},
+    mem,
     path::Path,
     ptr,
     sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
@@ -20,6 +21,19 @@ use std::{
 const BLOCK_BYTES: usize = 262_144;
 const POOL_BLOCKS: usize = 8;
 static IN_USE: AtomicBool = AtomicBool::new(false);
+const HACKRF_ERROR_NOT_FOUND: c_int = -5;
+const HACKRF_ERROR_BUSY: c_int = -6;
+const BOARD_ID_INVALID: u8 = 0xff;
+
+#[repr(C)]
+struct DeviceList {
+    serial_numbers: *mut *mut c_char,
+    usb_board_ids: *mut c_int,
+    usb_device_index: *mut c_int,
+    devicecount: c_int,
+    usb_devices: *mut *mut c_void,
+    usb_devicecount: c_int,
+}
 
 #[repr(C)]
 struct Transfer {
@@ -102,6 +116,152 @@ impl Api {
             "Could not load libhackrf; use --hackrf-library. {}",
             errors.join("; ")
         )
+    }
+}
+
+struct ProbeDevice {
+    api: Api,
+    handle: *mut c_void,
+    initialized: bool,
+}
+
+impl ProbeDevice {
+    fn reserve(api: Api) -> Result<Self> {
+        if IN_USE.swap(true, Ordering::AcqRel) {
+            bail!("HackRF already owned by another receiver in this process");
+        }
+        Ok(Self {
+            api,
+            handle: ptr::null_mut(),
+            initialized: false,
+        })
+    }
+
+    fn init(&mut self) -> c_int {
+        // SAFETY: the guard exclusively owns libhackrf initialization.
+        let status = unsafe { (self.api.init)() };
+        self.initialized = status == 0;
+        status
+    }
+
+    fn open(&mut self) -> c_int {
+        // SAFETY: the guard is initialized and owns its handle slot.
+        unsafe { (self.api.open)(&mut self.handle) }
+    }
+
+    fn release(&mut self) -> bool {
+        let handle = mem::replace(&mut self.handle, ptr::null_mut());
+        // SAFETY: each owned handle and initialization is released at most once.
+        let closed = handle.is_null() || unsafe { (self.api.close)(handle) == 0 };
+        let exited = !mem::take(&mut self.initialized) || unsafe { (self.api.exit)() == 0 };
+        closed && exited
+    }
+
+    fn board_id(&self) -> Option<u8> {
+        type BoardIdRead = unsafe extern "C" fn(*mut c_void, *mut u8) -> c_int;
+        // SAFETY: the library outlives the symbol and the handle is open.
+        unsafe {
+            let read = self
+                .api
+                ._library
+                .get::<BoardIdRead>(b"hackrf_board_id_read\0")
+                .ok()?;
+            let mut id = BOARD_ID_INVALID;
+            (read(self.handle, &mut id) == 0 && id != BOARD_ID_INVALID).then_some(id)
+        }
+    }
+
+    fn no_device_visible(&self) -> bool {
+        type List = unsafe extern "C" fn() -> *mut DeviceList;
+        type Free = unsafe extern "C" fn(*mut DeviceList);
+        // SAFETY: only read the counts from a non-null libhackrf list, and free
+        // it with the same library. Both symbols must exist before enumerating.
+        unsafe {
+            let Ok(list) = self.api._library.get::<List>(b"hackrf_device_list\0") else {
+                return false;
+            };
+            let Ok(free) = self.api._library.get::<Free>(b"hackrf_device_list_free\0") else {
+                return false;
+            };
+            let entries = list();
+            let Some(counts) = entries.as_ref() else {
+                return false;
+            };
+            let empty = counts.usb_devicecount >= 0 && counts.devicecount == 0;
+            free(entries);
+            empty
+        }
+    }
+}
+
+impl Drop for ProbeDevice {
+    fn drop(&mut self) {
+        self.release();
+        IN_USE.store(false, Ordering::Release);
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum ProbeStatus {
+    Ready,
+    Simulated,
+    LibraryUnavailable,
+    InitializationFailed,
+    NoDevice,
+    DeviceBusy,
+    DeviceOpenFailed,
+    CleanupFailed,
+}
+
+#[derive(Serialize)]
+pub struct ReceiverProbe {
+    schema_version: &'static str,
+    status: ProbeStatus,
+    board_id: Option<u8>,
+}
+
+impl ReceiverProbe {
+    fn new(status: ProbeStatus) -> Self {
+        Self {
+            schema_version: "surf.receiver_probe.v1",
+            status,
+            board_id: None,
+        }
+    }
+
+    pub fn simulated() -> Self {
+        Self::new(ProbeStatus::Simulated)
+    }
+
+    pub fn native(path: Option<&Path>) -> Self {
+        let Ok(api) = Api::load(path) else {
+            return Self::new(ProbeStatus::LibraryUnavailable);
+        };
+        let Ok(mut device) = ProbeDevice::reserve(api) else {
+            return Self::new(ProbeStatus::DeviceBusy);
+        };
+        let (status, board_id) = if device.init() == 0 {
+            match device.open() {
+                0 if !device.handle.is_null() => (ProbeStatus::Ready, device.board_id()),
+                // hackrf_open can return NOT_FOUND when a device is visible but
+                // libusb could not open it. Confirm absence before reporting it.
+                HACKRF_ERROR_NOT_FOUND if device.no_device_visible() => {
+                    (ProbeStatus::NoDevice, None)
+                }
+                HACKRF_ERROR_BUSY => (ProbeStatus::DeviceBusy, None),
+                _ => (ProbeStatus::DeviceOpenFailed, None),
+            }
+        } else {
+            (ProbeStatus::InitializationFailed, None)
+        };
+        if !device.release() {
+            return Self::new(ProbeStatus::CleanupFailed);
+        }
+        Self {
+            board_id,
+            ..Self::new(status)
+        }
     }
 }
 

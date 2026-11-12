@@ -37,6 +37,143 @@ run ID can be queried later within observation retention. On cancellation or
 failure, already completed healthy dwells remain visible, but the session
 status must be reported with them.
 
+## Simulated Chat Walkthrough
+
+Build and connect a fresh server in the [configured chat client](observation-service.md#connect-a-chat-client).
+For an isolated simulation, set the client's server environment variables
+`SURF_OBSERVATION_DB_PATH`, `SURF_DB_PATH`, and `SURF_RECEIVER_LOCK_PATH` to
+separate absolute file paths in one test directory. Keep these paths for the
+restart check.
+
+1. Ask “Which SURF runtime is running? Report the checkout, instance ID, start
+   time and receiver binary SHA-256.” Check `get_runtime_info` before capture.
+2. Ask “Simulate a native sweep from 303 to 305 MHz for 3 seconds, with 1-second
+   dwells at 8 MS/s. Poll until it finishes. Give me the run ID, candidate
+   frequencies and times, relative power in dBFS, and healthy coverage.”
+   Use `start_native_sweep` with `source="simulated"`, then
+   `get_native_sweep_status` and `get_native_sweep_results`. Expect
+   `completed`, healthy dwells, and a synthetic candidate. Record source,
+   range, dwell, sample rate, healthy dwell count, ever-visited coverage, and
+   receiver health (sample flow, drops, and discontinuities).
+3. Ask “Simulate a 1-second narrow inspection at a reported candidate frequency
+   using a 20 kHz channel. Tell me what it observed and keep the inspection
+   run ID.” After the sweep reaches terminal status, use
+   `start_signal_inspection` with `source="simulated"`, poll
+   `get_monitoring_status`, and read `get_signal_inspection`. This is a
+   separate synthetic capture at the selected frequency. Report any provisional
+   modulation or `UNKNOWN` with its sample-flow and session status.
+4. Ask “Simulate a 60-second sweep from 300 to 450 MHz with 1-second dwells at
+   8 MS/s. Poll for the first healthy dwell, then cancel the sweep.” Poll for
+   `cancelled` and query results and retained dwells by run ID. A second receive
+   request while the sweep owns the receiver returns busy. The results describe
+   the healthy coverage reached before cancellation.
+5. After the runs end, relaunch the test server from the client with the same
+   database paths. Ask for the runtime identity again and check the new instance
+   ID. Then ask for the completed sweep, inspection, and cancelled sweep by
+   their saved run IDs. Check their retained source, status, timing, and
+   coverage or inspection evidence.
+
+The [automated transport checks](observation-service.md#verification) exercise
+the same workflow through an MCP SDK client. For chat acceptance, record the
+actual client, server instance IDs, and run IDs from the natural-language
+exchange. These runs are simulation. Live M1 acceptance checks include a
+controlled three-press remote retest under the current confirmation policy,
+20-minute sweep completion and cancellation, and a 30-minute fixed receive
+soak. Record press timing, receiver health, and any misses or abstentions.
+Short press observations may abstain on modulation. A frequency match alone
+cannot establish that two observations came from the same device.
+See the [M1 acceptance gates](product-spec.md#m1-reliable-observation-through-chat)
+for the remaining live workflow and receiver failure checks.
+
+## M1 Acceptance Evidence
+
+Recorded on 2026-11-11 through the configured Codex chat client:
+
+- A fresh server reported the canonical checkout and support for
+  `surf.sweep_dwell.v4`. The completed simulated sweep, inspection, and cancelled
+  sweep were retrieved through MCP after reconnect.
+- Live sweep `c96e2d3a0bfe4c74bad2f49b6c66ce87` completed its requested
+  1200 seconds over 300–450 MHz at 8 MS/s with 2-second dwells. It retained
+  470 of 470 healthy dwells over seven complete cycles and achieved 100%
+  ever-visited coverage. Reported host queue drops, sample discontinuities,
+  invalid transfers, and incomplete output were zero/false. Drop accounting is
+  host-queue-only; coverage remains intermittent.
+- A second 1200-second requested sweep, `61f2b7ba9aa54ac3a4843acb9c15f828`,
+  was cancelled after 26 seconds. Its 10 healthy dwells gave 17.7695%
+  ever-visited coverage; one final partial dwell was retained but excluded from
+  healthy coverage. The terminal status was `cancelled`, with zero reported host
+  queue drops or discontinuities.
+- Fixed receive run `c243878932d64cc0af0889fb741421cf` completed 1800 seconds
+  at 304.5 MHz and 8 MS/s. It processed 14.4 billion samples with zero reported
+  host queue drops, invalid transfers, or discontinuities. Sampled Rust receiver
+  RSS ranged from 5.7 to 8.4 MiB without an upward trend; Python process memory
+  was not sampled. A conflicting sweep was rejected as busy. A subsequent
+  10-second receive run reopened successfully and completed with verified sample
+  flow and no confirmed observations under the current policy. Its suppressed
+  tentative tracks do not establish RF silence.
+- A 10-second live narrow inspection, `e2775f9e30854a8f9ed190c803643ace`,
+  followed retained sweep episodes near 352.000 MHz. It completed with verified
+  sample flow and zero reported host queue drops or discontinuities. Inspector
+  v4 returned `UNKNOWN` with `insufficient_structure` and an invalid carrier
+  estimate. The separate capture does not establish a modulation, device, or
+  same-emitter association.
+- A 10-second fixed-receive health check also completed with verified sample
+  flow and no reported host queue drops or discontinuities. A separate
+  45-second session was uncontrolled because the known remote was unavailable;
+  it does not satisfy the current-policy three-press test.
+- Guided receiver setup passed through the chat's MCP tools with fresh canonical
+  Python source and the verified current executable. Readiness identified a
+  HackRF One. Run `d05d4f3e61ad432ea009fe64315ce741` completed the authorized
+  10-second session at 304.5 MHz and 8 MS/s with 79,953,920 received and processed
+  samples, zero reported host queue drops, and zero discontinuities. A readiness
+  request during reception returned `busy`; a final check returned `ready` after
+  release. All 154 retained observations were brief and `UNKNOWN`; they do not
+  identify devices or decoded messages. Host-queue-only drop accounting, filter
+  edges, and the DC mask still limit the evidence. The executable's current file
+  hash was verified separately from the server's unchanged startup snapshot.
+
+The local evidence files are
+`.surf/acceptance/m1-runtime-verification-2026-11-11.json` and
+`.surf/acceptance/receiver-readiness-chat-acceptance-2026-11-11.json`. They include
+runtime identity, run IDs, settings, and counters and are outside Git. These
+records close the live long-sweep completion/cancellation, fixed-receive soak,
+and scoped guided setup checks for the tested settings.
+
+Recorded on 2026-11-12 through the same chat workflow at 304.5 MHz and 8 MS/s:
+
+- Controlled remote run `89f94fe9a8334fb6977f1851632e72a4` completed at 60 seconds
+  under the current confirmation policy. Three separate `UNKNOWN` tracks near
+  303.980 MHz began 19.0, 28.6, and 37.1 seconds into the run. The operator
+  confirmed completing the agreed sequence. Correlation used the planned cue
+  offsets and measured spacing, with uncertainty in individual press times.
+  The reference frequency had no other confirmed tracks during the quiet
+  intervals. Nearby co-timed peaks and other background activity contributed
+  to 44 total confirmed tracks, all retrieved through MCP. Sample flow was
+  verified with zero reported host queue drops or discontinuities.
+- The idle unplug probe returned `no_device` with USB reconnection guidance.
+  The probe returned `ready` after the operator reconnected the HackRF One.
+- Run `f401bc723a264e15a842ac8a34bae5f2` reached its normal 60-second deadline
+  with verified sample flow. Live USB removal was unverified in that window.
+- The 10-second receive check `f7b9dc2ba0f14867bdeb3d58c73ad9b6` processed
+  79,945,728 samples with zero reported host queue drops, invalid transfers, or
+  discontinuities. The HackRF returned `ready` after release.
+- The operator unplugged USB after verified sample flow in follow-up run
+  `e9e1786d2c1245bab24bfa765c79b883`. The run ended `failed` after 8.5 seconds of
+  a requested 60 and retained 13 observations associated with the failed run.
+  A readiness probe acquired the lease and returned `no_device`. The capture
+  reported a generic collection error without a final receiver summary, so
+  final loss counters and exact partial coverage were unavailable.
+- After reconnecting, readiness returned `ready`. Recovery run
+  `1231441742884057b613ad6e23f5dd4a` completed 10 seconds with 79,953,920 received
+  and processed samples, zero reported host queue drops, invalid transfers, or
+  discontinuities, and no confirmed tracks. Readiness returned `ready` after
+  release. This completed M1 hardware acceptance on the tested setup.
+
+Runtime identity, operator actions, observation timings, and receiver health
+are recorded in `.surf/acceptance/m1-final-hardware-checks-2026-11-12.json`.
+Coordinate hardware work through one acceptance chat and obtain approval
+before new live tests.
+
 ## Controlled 8 vs 20 MS/s Demo
 
 Connect the antenna and leave its position and receiver gain unchanged. With
@@ -84,10 +221,11 @@ Candidate groups in `get_native_sweep_results` are 50 kHz frequency buckets,
 not devices. The result caps output at 50 groups, while
 `list_native_sweep_dwells` pages up to 50 records at a time. All sweep modulation
 fields are `UNKNOWN`. A promising narrow signal can be followed with
-`start_signal_inspection`; doing so uses the receiver exclusively and pauses
-any sweep. The current inspector accepts only a 10-40 kHz channel for at most
-30 seconds and evaluates its strongest short window. Broad or hopping signals
-need another analysis method; do not force them into OOK/FSK labels.
+`start_signal_inspection` once the sweep has finished or been cancelled and
+reached terminal status. An active sweep keeps the receiver and the inspection
+request returns busy. The current inspector accepts only a 10-40 kHz channel for
+at most 30 seconds and evaluates its strongest short window. Broad or hopping
+signals need another analysis method; do not force them into OOK/FSK labels.
 
 ## Storage and Failure Behavior
 
@@ -100,8 +238,11 @@ Pruning counts are visible in `get_observation_storage_status`. Exported or
 external legacy survey databases have separate policies.
 
 Malformed output, missing completed-run dwell records, mismatched sample counts,
-receiver errors, or incomplete output mark the capture failed. A completed
-session with zero healthy dwells is not evidence of RF quiet. Power is peak-bin
-dBFS, not calibrated dBm. The old `start_survey` tool remains for compatibility
+receiver errors, or incomplete output mark the capture failed. An unsupported
+receiver metadata schema sets `session.failure.code` to
+`unsupported_metadata_schema` and supplies a recovery message. Rebuild
+`surf-rf`, reconnect to a fresh server, check `get_runtime_info`, and start a
+new run. A completed session with zero healthy dwells is not evidence of RF
+quiet. Power is peak-bin dBFS, not calibrated dBm. The old `start_survey` tool remains for compatibility
 but is not the recommended long-running discovery path; it stores frame events
 without this bounded dwell contract.

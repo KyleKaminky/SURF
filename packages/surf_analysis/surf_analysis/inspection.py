@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from .observations import MAX_LINE_BYTES, identifier, integer, number
+from .observations import MAX_LINE_BYTES, identifier, integer, number, require_metadata_schema
 
 SCHEMAS = {
     "surf.signal_inspection.v1",
@@ -90,9 +90,7 @@ V2_ARRAYS = {
 def validate_inspection(payload: Any) -> dict[str, Any]:
     if not isinstance(payload, dict):
         raise ValueError("unsupported inspection schema")
-    schema = payload.get("schema_version")
-    if not isinstance(schema, str) or schema not in SCHEMAS:
-        raise ValueError("unsupported inspection schema")
+    schema = require_metadata_schema(payload, SCHEMAS)
     extended = schema != "surf.signal_inspection.v1"
     v3 = schema in ("surf.signal_inspection.v3", "surf.signal_inspection.v4")
     v4 = schema == "surf.signal_inspection.v4"

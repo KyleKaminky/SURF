@@ -13,6 +13,8 @@ from surf_analysis.watch import FrequencyWatch
 
 from .collector import observation_db_path
 from .controller import ReceiverController
+from .receiver_readiness import ReceiverSource
+from .runtime_info import RuntimeInfo
 from .survey_manager import SurveyManager, SurveyRequest
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -22,10 +24,15 @@ repository = SQLiteEventRepository(os.environ.get("SURF_DB_PATH", DEFAULT_DB_PAT
 observation_repository = ObservationRepository(observation_db_path())
 survey_manager = SurveyManager(repository=repository, repo_root=REPO_ROOT)
 receiver_controller = ReceiverController(observation_repository)
+runtime_info: RuntimeInfo | None = None
 
 
 @asynccontextmanager
 async def lifespan(_: Any) -> AsyncIterator[None]:
+    global runtime_info
+    runtime_info = await asyncio.to_thread(
+        RuntimeInfo, REPO_ROOT, receiver_controller.binary, Path(__file__)
+    )
     try:
         yield None
     finally:
@@ -281,6 +288,31 @@ def stop_native_sweep(run_id: str) -> dict[str, Any]:
 def list_recent_events(limit: int = 50) -> list[dict[str, Any]]:
     """List legacy frame events; use list_recent_observations for the current collector."""
     return repository.recent_events(limit)
+
+
+@mcp_tool
+def get_runtime_info() -> dict[str, Any]:
+    """Identify this SURF server and its supported receiver metadata schemas.
+
+    Reports the configured binary file at server startup and whether the loaded
+    Python modules' source files have changed on disk since then. File checks
+    cannot verify receiver availability or hardware health.
+    """
+    if runtime_info is None:
+        raise RuntimeError("SURF MCP runtime has not started")
+    return runtime_info.report()
+
+
+@mcp_tool
+async def check_receiver(source: ReceiverSource = "hackrf-native") -> dict[str, Any]:
+    """Check current HackRF access for setup without tuning or starting a capture.
+
+    Reports the receiver model when available, supported receive tasks, separate
+    protocol decoding support, and a next step. Ready means the device opened
+    and was released successfully. Use a receive session to verify sample flow
+    and coverage. Simulated checks use no hardware.
+    """
+    return await asyncio.to_thread(receiver_controller.check_receiver, source)
 
 
 @mcp_tool
