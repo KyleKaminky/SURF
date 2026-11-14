@@ -123,6 +123,37 @@ limits. The subsequent recorded trial and offline-only channel diagnostics are
 covered by [decision 0002](0002-local-iq-fixtures.md) and the feature document;
 the saved light-button frames do not match the reference prefix/command layout.
 
+## Bounded survey-to-decoder probe (2026-11-14)
+
+The user now prioritizes a general survey-to-decode workflow and requested a
+decode attempt for a brief, unidentified 433.9375 MHz observation. The earlier
+survey saved metadata only, so that event cannot be decoded retroactively. One
+new, finite receive-only trial may reuse the existing Rust probe with an explicit
+center and target frequency and rtl_433's built-in decoder set. This extends the
+development experiment, not the normal MCP receiver or production decoder path.
+
+The probe still holds the shared receiver lease, limits reception to 120 seconds,
+selects at most three complete 500 ms windows, discards windows across gaps,
+releases hardware before running the decoder, and keeps IQ only in Rust memory
+and a private pipe to the pinned, radio-disabled child. No IQ files, Python/MCP
+sample route, automatic retry, or concurrent decode queue are added. The existing
+Rust inspector reduces each selected full-band window to a 40 kHz target channel
+at 125 kS/s. This narrows the association claim to that channel and window; it
+does not prove which emitter transmitted a decoded packet. The launcher checks
+the decoder executable hash and radio-disabled build before opening hardware.
+
+Decoder JSON is size limited and parsed into bounded scalar fields; malformed,
+failed, timed-out, unavailable, and no-message results remain explicit. Any
+records are labeled unverified decoder candidates. A sporadic unidentified signal
+cannot complete M2: useful fields still need independent device/command validation
+and delivery through the normal SURF chat workflow. Keep the existing promotion
+gates for an asynchronous continuous decoder path.
+
+The first 120-second live trial retained two strong target windows but no
+built-in decoder records. A third window was spent on a marginal nearby track;
+the generic trigger now waits for 24 detections before consuming a window, with
+no automatic live retry. See the [trial report](../m2-survey-decode.md).
+
 ## Sources
 
 - [rtl_433 pinned input adapter](https://github.com/merbanan/rtl_433/blob/0c85f7ad3566ff6aefd8aedad569d05023c0c70c/src/rtl_433.c)

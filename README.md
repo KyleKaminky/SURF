@@ -59,7 +59,9 @@ Implemented now:
 - Bounded, paginated signal episodes with sweep tracks and per-window wide spectral evidence
 - Bounded native HackRF sweeps with per-dwell coverage, health, and candidate metadata
 
-Raw IQ is never emitted beyond the Rust process.
+The normal SURF runtime keeps raw IQ in Rust. Bounded opt-in development probes
+may send selected IQ to a pinned local rtl_433 child through a private pipe;
+see [the ownership decision](docs/decisions/0001-local-decoder-iq-evaluation.md).
 
 The direct Rust receiver powers fixed monitoring, watches, inspection, and bounded
 native sweeps. The older Python MCP survey runner still uses the CLI backend and
@@ -85,6 +87,11 @@ explicit, intermittent coverage. See [adaptive sweeps](docs/adaptive-sweeps.md)
 for quick looks, revisited targets, and bounded modulation inspection. The
 older frame-event survey is not the recommended long-scan path.
 The normal activity/watch stream still reports UNKNOWN modulation.
+
+The [survey-to-decoder development probe](docs/m2-survey-decode.md) can select
+one observed frequency, retain up to three memory-only windows, and try
+rtl_433's built-in decoders after reception stops. Its results are experimental
+and are not yet part of the MCP chat workflow.
 
 ## Quick Start
 
@@ -202,7 +209,9 @@ available, but they are not the recommended long-running scan path.
 
 SURF is designed for RF environment understanding, not surveillance.
 
-- Rust may handle raw IQ internally.
+- Rust owns raw IQ in the normal runtime.
+- Explicitly bounded development probes may pass selected IQ to a pinned local
+  decoder through a private pipe.
 - Python receives structured RF events only.
 - MCP exposes structured events, summaries, clusters, and anomalies only.
 - LLMs never receive raw IQ.

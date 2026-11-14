@@ -41,3 +41,8 @@ required-features = ["tx028-live-probe"]
 [[example]]
 name = "tx028_recorded_diagnostics"
 required-features = ["tx028-live-probe"]
+
+[[example]]
+name = "survey_decode_probe"
+path = "examples/survey_decode_probe.rs"
+required-features = ["tx028-live-probe"]

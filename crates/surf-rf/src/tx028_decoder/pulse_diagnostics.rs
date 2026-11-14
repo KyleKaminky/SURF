@@ -161,7 +161,7 @@ pub fn diagnose_channel_iq(executable: &Path, iq: &[u8], cancelled: &AtomicBool)
             "cs8:-",
             cancelled,
             MAX_WALL_TIME,
-            true,
+            WorkerMode::Tx028Analyze,
         )
     };
     let (decoder_outcome, unvalidated_frames, packages, summaries_truncated) = match result {

@@ -82,6 +82,44 @@ fn decode_record(value: &Value) -> DecodeOutcome {
     normalize(&serde_json::to_vec(value).unwrap())
 }
 
+#[cfg(feature = "tx028-iq-evaluation")]
+#[test]
+fn builtin_decoder_uses_fixed_offline_input_and_preserves_bounded_fields() {
+    let mock = Mock::new(
+        "/bin/cat >/dev/null\nprintf '%s\\n' '{\"model\":\"Known Sensor\",\"id\":7,\"temperature_C\":22.5}'",
+    );
+    let report = decode_iq_builtin(
+        &mock.executable,
+        &[0; 100],
+        125_000,
+        &AtomicBool::new(false),
+    );
+    assert_eq!(report.outcome, "decoded_candidate");
+    assert_eq!(report.records[0]["temperature_C"], 22.5);
+    assert_eq!(report.validation, "unverified_builtin_decoder_claim");
+    let args = fs::read_to_string(mock.dir.join("args")).unwrap();
+    assert!(args.contains("-c\n0\n"));
+    assert!(args.contains("-r\ncs8:-\n"));
+    assert!(!args.contains("-R\n") && !args.contains("-X\n"));
+    mock.assert_reaped();
+}
+
+#[cfg(feature = "tx028-iq-evaluation")]
+#[test]
+fn builtin_decoder_rejects_malformed_or_unbounded_output() {
+    for input in [
+        "{\"id\":1}",
+        "{\"model\":\"x\",\"payload\":{\"nested\":true}}",
+        "{\"model\":\"x\",\"bad-key\":1}",
+    ] {
+        assert!(matches!(
+            normalize_builtin(input.as_bytes()),
+            Err(DecodeOutcome::InvalidOutput)
+        ));
+    }
+    assert!(normalize_builtin(b"").unwrap().is_empty());
+}
+
 #[test]
 fn input_bounds_fail_before_start() {
     let path = Path::new("/does-not-exist/surf-test-decoder");

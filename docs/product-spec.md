@@ -116,16 +116,32 @@ ways to present the same retained evidence, not prerequisites for a new app shel
 ## Delivery order and acceptance gates
 
 **Current focus: M2, one useful decoded signal through chat.** The selected
-A25-TX028 fan remote is the current compatibility candidate, not the milestone itself.
+A25-TX028 fan remote was the first compatibility candidate, not the milestone
+itself.
 M1 acceptance is complete for the tested HackRF One configuration, based on
 connected-chat and live hardware evidence recorded below. Preserve the accepted
 observation, inspection, ownership, and uncertainty behavior. The user selected
 their TX028-RS fan remote and supplied FCC ID A25-TX028. Live packet
 compatibility remains unverified. Fan-specific decoding work is paused while
-this investigation informs R9's requirements; no replacement M2 target has been
-selected. Defining R9 does not complete or expand M2's acceptance gate. Ask before
-any additional hardware capture. See the [device and decoder assessment](m2-tx028.md)
+this investigation informs R9's requirements; no replacement known M2 test
+device has been selected. Defining R9 does not complete or expand M2's
+acceptance gate. Ask before any additional hardware capture. See the
+[device and decoder assessment](m2-tx028.md)
 and [guided reverse-engineering workflow](guided-reverse-engineering.md).
+
+**Direction, 2026-11-14:** The user prioritizes a reusable survey-to-decode
+workflow over further fan-specific protocol work and requested a bounded decode
+trial on an unidentified 433.9375 MHz observation. A metadata-only survey cannot
+decode that past event. The [memory-only development probe](decisions/0001-local-decoder-iq-evaluation.md#bounded-survey-to-decoder-probe-2026-11-14)
+may test a fresh target-channel window with rtl_433's built-in decoders. This is
+an integration experiment, not a replacement M2 test device or live/chat
+acceptance. A decoder claim from incidental RF needs independent validation
+before it becomes a supported SURF result. The
+[first trial](m2-survey-decode.md) found three strong, roughly 43-second
+spaced RF bursts near 433.9375 MHz; two selected windows reached rtl_433, which
+returned `no_message` for each. Receiver health was clean. The signal remains
+unidentified, and no useful fields reached chat. A low-evidence trigger spent
+one window; a tested selection fix awaits any later live validation.
 
 Milestones below are the default priority order. Later code may already exist;
 retain it, but do not expand its scope at the expense of the current gate.

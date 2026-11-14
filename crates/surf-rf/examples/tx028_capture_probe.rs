@@ -1,5 +1,5 @@
-//! One explicitly coordinated receive-only probe, with optional local fixtures.
-//! Only Rust handles sample files and the private decoder pipe. Playback is offline.
+// One explicitly coordinated receive-only probe, with optional local fixtures.
+// Only Rust handles sample files and the private decoder pipe. Playback is offline.
 // Reuse the accepted receiver modules without changing its binary or CLI.
 #[allow(dead_code)]
 #[path = "../src/control.rs"]
@@ -41,24 +41,35 @@ use std::{
 };
 use surf_rf::{
     dsp::SpectrumAnalyzer,
+    inspection::SignalInspector,
     observation::{EndReason, ObservationTracker, TrackerConfig},
-    tx028_decoder::decode_iq_evaluation,
+    tx028_decoder::{decode_iq_builtin, decode_iq_evaluation},
 };
 use windows::{Windows, RATE};
 
 const CENTER: u64 = 304_500_000;
 const TARGET: u64 = 303_980_000;
 const FFT: usize = 2048;
+const BUILTIN_MIN_TRIGGER_DETECTIONS: u64 = 24;
 
-fn select_probe_trigger(tracker: &ObservationTracker, frame_end: f64) -> Option<u64> {
+fn select_probe_trigger(
+    tracker: &ObservationTracker,
+    frame_end: f64,
+    target: u64,
+    min_detections: u64,
+) -> Option<u64> {
     // Publication is throttled to one second, longer than a remote burst.
     // Inspect confirmed tracker state instead, and require a detection in this
     // frame so a stale track cannot trigger after a gap or while another band is active.
     tracker
         .confirmed_snapshots()
         .into_iter()
-        .filter(|r| r.last_seen == frame_end && r.frequency_hz.abs_diff(TARGET) <= 30_000)
-        .min_by_key(|r| r.frequency_hz.abs_diff(TARGET))
+        .filter(|r| {
+            r.last_seen == frame_end
+                && r.frequency_hz.abs_diff(target) <= 30_000
+                && r.detection_count >= min_detections
+        })
+        .min_by_key(|r| r.frequency_hz.abs_diff(target))
         .map(|r| r.observation_id)
 }
 
@@ -76,6 +87,15 @@ struct Args {
     replay_dir: Option<PathBuf>,
     #[arg(long, default_value_t = 30.0)]
     duration_seconds: f64,
+    /// Use rtl_433's built-in decoders on an isolated target channel.
+    #[arg(long)]
+    builtin_decoders: bool,
+    #[arg(long, requires = "builtin_decoders")]
+    center_freq_hz: Option<u64>,
+    #[arg(long, requires = "builtin_decoders")]
+    target_freq_hz: Option<u64>,
+    #[arg(long, requires = "builtin_decoders")]
+    burst_threshold_db: Option<f32>,
     /// Automated ABI fixture only; the live launcher never supplies this.
     #[arg(long)]
     hackrf_library: Option<PathBuf>,
@@ -102,6 +122,68 @@ fn decode_window(decoder: &Path, window: &windows::Window, cancelled: &AtomicBoo
         "association":"same_capture_window_only_not_confirmed_emitter_or_frequency",
         "input_bytes":window.iq.len(), "decoder":report,
         "input_levels":window.input_levels(),
+    })
+}
+
+// Reduce a selected full-band window to one 40 kHz channel before a built-in
+// decoder sees it. The fixed gain is digital and cannot improve physical SNR.
+fn decode_builtin_window(
+    decoder: &Path,
+    window: &windows::Window,
+    center: u64,
+    target: u64,
+    cancelled: &AtomicBool,
+) -> Value {
+    let mut inspector = SignalInspector::new(RATE, center, target, 40_000);
+    let mut samples = Vec::with_capacity(2048);
+    let mut channel = Vec::with_capacity(125_000 / 2);
+    for (block, bytes) in window.iq.chunks(4096).enumerate() {
+        samples.clear();
+        samples.extend(bytes.chunks_exact(2).map(|pair| {
+            Complex32::new(
+                f32::from(pair[0] as i8) / 128.0,
+                f32::from(pair[1] as i8) / 128.0,
+            )
+        }));
+        inspector.push_with_channel(
+            &samples,
+            window.first_sample + block as u64 * 2048,
+            |sample, _| channel.push(sample),
+        );
+    }
+    let peak = channel
+        .iter()
+        .map(|sample| sample.re.abs().max(sample.im.abs()))
+        .fold(0.0_f32, f32::max);
+    let gain = if peak > 0.0 {
+        (0.75 / peak).min(4096.0)
+    } else {
+        1.0
+    };
+    let mut iq = Vec::with_capacity(channel.len() * 2);
+    for sample in channel {
+        iq.extend(
+            [sample.re, sample.im]
+                .map(|x| (x * gain * 128.0).round().clamp(-128.0, 127.0) as i8 as u8),
+        );
+    }
+    let inspection = inspector.finish();
+    let decoder = decode_iq_builtin(decoder, &iq, 125_000, cancelled);
+    json!({
+        "first_sample":window.first_sample,
+        "end_sample_exclusive":window.first_sample + window.iq.len() as u64 / 2,
+        "trigger_observation_id":window.observation_id,
+        "association":"same_capture_filtered_channel_window_not_confirmed_emitter",
+        "target_hypothesis_hz":target,
+        "channel_bandwidth_hz":40_000,
+        "channel_sample_rate_hz":125_000,
+        "channel_samples":iq.len()/2,
+        "digital_amplitude_gain":gain,
+        "inspection":{"modulation_guess":inspection.modulation_guess,
+            "decision_reason":inspection.decision_reason,
+            "amplitude_contrast":inspection.amplitude_contrast},
+        "decoder":decoder,
+        "full_band_levels":window.input_levels(),
     })
 }
 
@@ -153,6 +235,27 @@ fn save_recording(
 fn main() -> Result<()> {
     let args = Args::parse();
     ensure!(args.decoder.is_absolute(), "decoder path must be absolute");
+    ensure!(
+        !args.builtin_decoders || (args.record_dir.is_none() && args.replay_dir.is_none()),
+        "built-in decoder probe is memory-only"
+    );
+    let center = args.center_freq_hz.unwrap_or(CENTER);
+    let target = args.target_freq_hz.unwrap_or(TARGET);
+    let threshold = args.burst_threshold_db.unwrap_or(18.0);
+    if args.builtin_decoders {
+        ensure!(
+            args.center_freq_hz.is_some() && args.target_freq_hz.is_some(),
+            "center and target required"
+        );
+        ensure!(
+            target.abs_diff(center) >= 100_000 && target.abs_diff(center) <= 3_000_000,
+            "target must be inside usable band and away from DC"
+        );
+        ensure!(
+            threshold.is_finite() && (12.0..=30.0).contains(&threshold),
+            "invalid detection threshold"
+        );
+    }
     let _stdout = io_control::NonblockingFd::new(1)?;
     let cancelled = Arc::new(AtomicBool::new(false));
     let signal = cancelled.clone();
@@ -162,8 +265,10 @@ fn main() -> Result<()> {
         return emit(&replay_fixture(&args.decoder, directory, &cancelled)?);
     }
     ensure!(
-        args.duration_seconds.is_finite() && (0.1..=30.0).contains(&args.duration_seconds),
-        "capture duration must be 0.1 to 30 seconds"
+        args.duration_seconds.is_finite()
+            && (0.1..=if args.builtin_decoders { 120.0 } else { 30.0 })
+                .contains(&args.duration_seconds),
+        "capture duration outside bounded range"
     );
     let lease_fd = args.lease_fd.context("inherited receiver lease required")?;
     ensure!(lease_fd > 2, "inherited receiver lease required");
@@ -183,7 +288,7 @@ fn main() -> Result<()> {
         .as_deref()
         .map(recording::Recording::create)
         .transpose()?;
-    let mut analyzer = SpectrumAnalyzer::new(FFT, RATE, CENTER, 18.0, 5);
+    let mut analyzer = SpectrumAnalyzer::new(FFT, RATE, center, threshold, 5);
     let mut tracker = ObservationTracker::new(TrackerConfig {
         frequency_tolerance_hz: 7813,
         gap_seconds: 0.150,
@@ -195,7 +300,7 @@ fn main() -> Result<()> {
     });
     let mut receiver = match native::NativeSource::open(
         args.hackrf_library.as_deref(),
-        CENTER,
+        center,
         RATE,
         false,
         16,
@@ -203,9 +308,9 @@ fn main() -> Result<()> {
     ) {
         Ok(receiver) => receiver,
         Err(_) => {
-            let mut report = json!({"schema":"surf.tx028_capture_probe.v1", "status":"failed",
+            let mut report = json!({"schema":if args.builtin_decoders {"surf.survey_decode_probe.v1"} else {"surf.tx028_capture_probe.v1"}, "status":"failed",
                 "source":if args.hackrf_library.is_some() {"automated_native_abi_fixture"} else {"hackrf_native"},
-                "sample_rate_hz":RATE, "center_freq_hz":CENTER, "sample_flow_verified":false,
+                "sample_rate_hz":RATE, "center_freq_hz":center, "sample_flow_verified":false,
                 "failure_stage":"receiver_open", "final_receiver_health":null,
                 "windows":[], "observations":[], "m2_complete":false});
             save_recording(recording.as_ref(), &mut report, &[]);
@@ -215,7 +320,12 @@ fn main() -> Result<()> {
     };
     let anchor = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs_f64();
     let capture_id = format!(
-        "tx028-probe-{}-{}",
+        "{}-{}-{}",
+        if args.builtin_decoders {
+            "survey-decode"
+        } else {
+            "tx028-probe"
+        },
         (anchor * 1e6) as u64,
         std::process::id()
     );
@@ -259,9 +369,18 @@ fn main() -> Result<()> {
         tracker.observe(timestamp, &candidates, gap, &mut records);
         let trigger = if candidates
             .iter()
-            .any(|c| c.frequency_hz.abs_diff(TARGET) <= 30_000)
+            .any(|c| c.frequency_hz.abs_diff(target) <= 30_000)
         {
-            select_probe_trigger(&tracker, timestamp + FFT as f64 / RATE as f64)
+            select_probe_trigger(
+                &tracker,
+                timestamp + FFT as f64 / RATE as f64,
+                target,
+                if args.builtin_decoders {
+                    BUILTIN_MIN_TRIGGER_DETECTIONS
+                } else {
+                    1
+                },
+            )
         } else {
             None
         };
@@ -269,6 +388,17 @@ fn main() -> Result<()> {
         for record in &records {
             if retained.len() < 256 || retained.contains_key(&record.observation_id) {
                 retained.insert(record.observation_id, record.clone());
+            } else if args.builtin_decoders && record.frequency_hz.abs_diff(target) <= 30_000 {
+                if let Some(id) = retained
+                    .iter()
+                    .find(|(_, r)| r.frequency_hz.abs_diff(target) > 30_000)
+                    .map(|(id, _)| *id)
+                {
+                    retained.remove(&id);
+                    retained.insert(record.observation_id, record.clone());
+                } else {
+                    omitted_observations += 1;
+                }
             } else {
                 omitted_observations += 1;
             }
@@ -298,12 +428,14 @@ fn main() -> Result<()> {
         }
     }
     let mut report = json!({
-        "schema":"surf.tx028_capture_probe.v1", "capture_id":capture_id,
+        "schema":if args.builtin_decoders {"surf.survey_decode_probe.v1"} else {"surf.tx028_capture_probe.v1"}, "capture_id":capture_id,
         "source":if args.hackrf_library.is_some() {"automated_native_abi_fixture"} else {"hackrf_native"},
         "status":if failure.is_some() {"failed"} else if cancelled.load(Ordering::Relaxed) {"cancelled"} else {"completed"},
         "failure_stage":failure, "host_utc_anchor":anchor,
         "timing_note":"host UTC anchor plus sample offsets; no hardware UTC or packet timestamp",
-        "center_freq_hz":CENTER, "sample_rate_hz":RATE, "target_hypothesis_hz":TARGET,
+        "center_freq_hz":center, "sample_rate_hz":RATE, "target_hypothesis_hz":target,
+        "burst_threshold_db":threshold,
+        "minimum_trigger_detections":if args.builtin_decoders {BUILTIN_MIN_TRIGGER_DETECTIONS} else {1},
         "rf_amp_enabled":false, "lna_gain_db":16, "vga_gain_db":20,
         "channel_isolated":false, "capture_elapsed_seconds":capture_elapsed,
         "processed_samples":processed_samples, "sample_flow_verified":processed_samples > 0,
@@ -319,7 +451,13 @@ fn main() -> Result<()> {
     let decoded: Vec<_> = windows
         .completed
         .iter()
-        .map(|window| decode_window(&args.decoder, window, &cancelled))
+        .map(|window| {
+            if args.builtin_decoders {
+                decode_builtin_window(&args.decoder, window, center, target, &cancelled)
+            } else {
+                decode_window(&args.decoder, window, &cancelled)
+            }
+        })
         .collect();
     report["windows"] = json!(decoded);
     emit(&report)?;
@@ -333,6 +471,45 @@ fn main() -> Result<()> {
 mod probe_tests {
     use super::*;
     use surf_rf::{dsp::BurstCandidate, event::ModulationGuess};
+
+    #[test]
+    fn generic_probe_filters_channel_before_builtin_decoder() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory =
+            std::env::temp_dir().join(format!("surf-generic-probe-test-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let decoder = directory.join("decoder");
+        std::fs::write(
+            &decoder,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n/bin/cat >/dev/null\nprintf '%s\\n' '{{\"model\":\"test-sensor\",\"id\":7}}'\n",
+                directory.join("args").display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&decoder, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let case = evaluation_fixture::valid("generic-channel", RATE, -562_500.0);
+        let window = windows::Window {
+            first_sample: 0,
+            trigger_sample: 320_000,
+            observation_id: 7,
+            iq: evaluation_fixture::synthesize(&case),
+        };
+        let result = decode_builtin_window(
+            &decoder,
+            &window,
+            434_500_000,
+            433_937_500,
+            &AtomicBool::new(false),
+        );
+        assert_eq!(result["decoder"]["outcome"], "decoded_candidate");
+        assert_eq!(result["decoder"]["records"][0]["id"], 7);
+        assert!(result["channel_samples"].as_u64().unwrap() > 0);
+        assert_eq!(result["target_hypothesis_hz"], 433_937_500_u64);
+        let args = std::fs::read_to_string(directory.join("args")).unwrap();
+        assert!(args.contains("-s\n125000\n"));
+        std::fs::remove_dir_all(directory).unwrap();
+    }
 
     #[test]
     #[ignore = "requires pinned decoder and a fresh fixture destination; run capture_probe.py prepare"]
@@ -429,7 +606,7 @@ mod probe_tests {
             windows.push(
                 &samples,
                 first,
-                select_probe_trigger(&tracker, timestamp + FFT as f64 / RATE as f64),
+                select_probe_trigger(&tracker, timestamp + FFT as f64 / RATE as f64, TARGET, 1),
             );
         }
         windows.finish();
@@ -454,13 +631,16 @@ mod probe_tests {
             let timestamp = 1_700_000_000.0 + frame as f64 * dt;
             tracker.observe(timestamp, &[candidate(TARGET, 20.0)], false, &mut records);
             assert_eq!(
-                select_probe_trigger(&tracker, timestamp + dt).is_some(),
+                select_probe_trigger(&tracker, timestamp + dt, TARGET, 1).is_some(),
                 frame == 2
             );
         }
         let timestamp = 1_700_000_000.0 + 3.0 * dt;
         tracker.observe(timestamp, &[], false, &mut records);
-        assert_eq!(select_probe_trigger(&tracker, timestamp + dt), None);
+        assert_eq!(
+            select_probe_trigger(&tracker, timestamp + dt, TARGET, 1),
+            None
+        );
         let timestamp = 1_700_000_000.0 + 4.0 * dt;
         tracker.observe(
             timestamp,
@@ -468,9 +648,35 @@ mod probe_tests {
             true,
             &mut records,
         );
-        assert_eq!(select_probe_trigger(&tracker, timestamp + dt), None);
+        assert_eq!(
+            select_probe_trigger(&tracker, timestamp + dt, TARGET, 1),
+            None
+        );
         let timestamp = 1_700_000_000.0 + 5.0 * dt;
         tracker.observe(timestamp, &[candidate(TARGET, 40.0)], false, &mut records);
-        assert!(select_probe_trigger(&tracker, timestamp + dt).is_some());
+        assert!(select_probe_trigger(&tracker, timestamp + dt, TARGET, 1).is_some());
+    }
+
+    #[test]
+    fn generic_trigger_waits_for_sustained_target_evidence() {
+        let target = 433_937_500;
+        let mut tracker = tracker();
+        let mut records = Vec::new();
+        let dt = FFT as f64 / RATE as f64;
+        for frame in 0..BUILTIN_MIN_TRIGGER_DETECTIONS {
+            let timestamp = 1_700_000_000.0 + frame as f64 * dt;
+            records.clear();
+            tracker.observe(timestamp, &[candidate(target, 19.0)], false, &mut records);
+            let selected = select_probe_trigger(
+                &tracker,
+                timestamp + dt,
+                target,
+                BUILTIN_MIN_TRIGGER_DETECTIONS,
+            );
+            assert_eq!(
+                selected.is_some(),
+                frame + 1 == BUILTIN_MIN_TRIGGER_DETECTIONS
+            );
+        }
     }
 }

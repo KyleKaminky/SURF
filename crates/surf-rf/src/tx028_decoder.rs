@@ -4,6 +4,8 @@
 //! durations. This module is not connected to the capture or MCP paths.
 //! The opt-in IQ evaluation is governed by docs/decisions/0001-local-decoder-iq-evaluation.md.
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "tx028-iq-evaluation")]
+use serde_json::Value;
 use std::{
     fmt::Write as _,
     io::{self, Read, Write},
@@ -104,6 +106,100 @@ pub struct DecodeReport {
     #[serde(flatten)]
     pub result: DecodeOutcome,
     pub provenance: DecoderProvenance,
+}
+
+/// A bounded result from rtl_433's built-in decoders. These are decoder claims,
+/// not verified device identities or a frequency association.
+#[cfg(feature = "tx028-iq-evaluation")]
+#[derive(Debug, Serialize)]
+pub struct BuiltinDecodeReport {
+    pub outcome: &'static str,
+    pub records: Vec<Value>,
+    pub worker_error: Option<DecodeOutcome>,
+    pub engine: &'static str,
+    pub executable: PathBuf,
+    pub validation: &'static str,
+}
+
+/// Feed one isolated, bounded channel to the built-in rtl_433 decoders.
+/// IQ stays in Rust and the pinned radio-disabled child process.
+#[cfg(feature = "tx028-iq-evaluation")]
+pub fn decode_iq_builtin(
+    executable: &Path,
+    cs8_iq: &[u8],
+    sample_rate_hz: u32,
+    cancelled: &AtomicBool,
+) -> BuiltinDecodeReport {
+    let result = if cancelled.load(Ordering::Relaxed) {
+        Err(DecodeOutcome::Cancelled)
+    } else if !matches!(sample_rate_hz, 125_000 | 250_000 | 8_000_000) {
+        Err(DecodeOutcome::InvalidInput {
+            reason: "sample_rate",
+        })
+    } else if cs8_iq.is_empty() || cs8_iq.len() % 2 != 0 || cs8_iq.len() > MAX_IQ_BYTES {
+        Err(DecodeOutcome::InvalidInput {
+            reason: "iq_window_limit",
+        })
+    } else {
+        run_worker(
+            executable,
+            cs8_iq,
+            sample_rate_hz,
+            "cs8:-",
+            cancelled,
+            MAX_WALL_TIME,
+            WorkerMode::Builtin,
+        )
+        .and_then(|(stdout, _)| normalize_builtin(&stdout))
+    };
+    let (outcome, records, worker_error) = match result {
+        Ok(records) if records.is_empty() => ("no_message", records, None),
+        Ok(records) => ("decoded_candidate", records, None),
+        Err(error) => ("failed", Vec::new(), Some(error)),
+    };
+    BuiltinDecodeReport {
+        outcome,
+        records,
+        worker_error,
+        engine: "rtl_433",
+        executable: executable.to_owned(),
+        validation: "unverified_builtin_decoder_claim",
+    }
+}
+
+#[cfg(feature = "tx028-iq-evaluation")]
+fn normalize_builtin(stdout: &[u8]) -> Result<Vec<Value>, DecodeOutcome> {
+    let text = std::str::from_utf8(stdout).map_err(|_| DecodeOutcome::InvalidOutput)?;
+    let mut records = Vec::new();
+    for line in text.lines().filter(|line| !line.trim().is_empty()) {
+        if records.len() == 12 {
+            return Err(DecodeOutcome::OutputLimit { stream: "records" });
+        }
+        let value: Value = serde_json::from_str(line).map_err(|_| DecodeOutcome::InvalidOutput)?;
+        let fields = value.as_object().ok_or(DecodeOutcome::InvalidOutput)?;
+        if !fields.get("model").is_some_and(Value::is_string) || fields.len() > 32 {
+            return Err(DecodeOutcome::InvalidOutput);
+        }
+        let mut bounded = serde_json::Map::new();
+        for (key, value) in fields {
+            if key.len() > 64
+                || !key
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+            {
+                return Err(DecodeOutcome::InvalidOutput);
+            }
+            match value {
+                Value::String(text) if text.len() <= 128 && !text.chars().any(char::is_control) => {
+                }
+                Value::Bool(_) | Value::Number(_) | Value::Null => {}
+                _ => return Err(DecodeOutcome::InvalidOutput),
+            }
+            bounded.insert(key.clone(), value.clone());
+        }
+        records.push(Value::Object(bounded));
+    }
+    Ok(records)
 }
 
 /// Decode one bounded metadata batch. Durations are [high_us, low_us].
@@ -282,7 +378,7 @@ fn run_bounded(
         input_format,
         cancelled,
         timeout,
-        false,
+        WorkerMode::Tx028,
     ) {
         Ok((out, _)) => {
             #[cfg(feature = "tx028-iq-evaluation")]
@@ -295,6 +391,14 @@ fn run_bounded(
     }
 }
 
+#[derive(Clone, Copy)]
+enum WorkerMode {
+    Tx028,
+    Tx028Analyze,
+    #[cfg(feature = "tx028-iq-evaluation")]
+    Builtin,
+}
+
 fn run_worker(
     executable: &Path,
     input: &[u8],
@@ -302,7 +406,7 @@ fn run_worker(
     input_format: &str,
     cancelled: &AtomicBool,
     timeout: Duration,
-    analyze: bool,
+    mode: WorkerMode,
 ) -> Result<(Vec<u8>, Vec<u8>), DecodeOutcome> {
     // No PATH search, shell, client-supplied options, default config, network
     // source, or radio index. Format/rate come only from the two fixed entry points.
@@ -312,6 +416,7 @@ fn run_worker(
         });
     }
     let started = Instant::now();
+    let analyze = matches!(mode, WorkerMode::Tx028Analyze);
     let profile = match input_format {
         #[cfg(feature = "tx028-iq-evaluation")]
         "cs8:-" => IQ_PROFILE.trim(),
@@ -321,18 +426,19 @@ fn run_worker(
     // Diagnostic mode exposes only bounded unvalidated numeric fields. Removing
     // the reference prefix filter here never relaxes the normal decode guard.
     let diagnostic_profile = profile.replace(",match={13}fe30", "");
-    command.args([
-        "-c",
-        "0",
-        "-R",
-        "0",
-        "-X",
-        if analyze {
-            &diagnostic_profile
-        } else {
-            profile
-        },
-    ]);
+    command.args(["-c", "0"]);
+    if matches!(mode, WorkerMode::Tx028 | WorkerMode::Tx028Analyze) {
+        command.args([
+            "-R",
+            "0",
+            "-X",
+            if analyze {
+                &diagnostic_profile
+            } else {
+                profile
+            },
+        ]);
+    }
     if input_format == "cs8:-" {
         // The default fixed minimum misses the weaker synthetic fixture even
         // when its pulse model is correct. Reuse upstream's noise-adaptive

@@ -34,6 +34,11 @@ Only metadata leaves that path; recorded playback is always labeled as such.
 Offline TX028 diagnostics may reuse the existing Rust inspector's filtered
 channel through a Rust callback. It feeds only the same private decoder pipe;
 the callback adds no sample-bearing Python or MCP interface.
+The [bounded survey-to-decoder experiment](decisions/0001-local-decoder-iq-evaluation.md#bounded-survey-to-decoder-probe-2026-11-14)
+reuses this Rust-only channel reduction for one explicitly selected frequency
+and rtl_433's built-in decoders. It retains at most three memory-only windows
+and labels outputs as unverified candidates. Normal continuous/MCP decoding is
+still subject to the handoff and association gates in that decision.
 
 ## Layer 2: Python Analysis
 
