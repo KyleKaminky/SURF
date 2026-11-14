@@ -1,0 +1,1 @@
+n=DawnSun-TX028-RS-candidate,m=OOK_PWM,s=400,l=800,r=16000,g=1500,t=150,rows=1,bits=25,repeats=1,unique,match={13}fe30,get=framing_bit:@0:{1},get=prefix:@1:{12},get=address_code:@13:{4},get=command_code:@17:{8}

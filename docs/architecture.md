@@ -21,7 +21,19 @@ Responsibilities:
 - Estimate noise floor and burst candidates
 - Emit structured RF events as newline-delimited JSON
 
-The Rust process owns raw IQ. No raw IQ is written to stdout, logs, Python, MCP, or LLM tools.
+The live Rust process owns raw IQ. No raw IQ is written to normal stdout, logs,
+Python, MCP, or LLM tools. A narrowly scoped M2
+[offline architecture evaluation](decisions/0001-local-decoder-iq-evaluation.md)
+allows synthetic IQ and one user-requested bounded hardware probe through a
+private pipe to one local rtl_433 child. The probe retains selected windows in
+Rust memory and stops the receiver before decoding. This is opt-in development
+code; continuous live decoder integration remains deferred. At the user's
+request, the [local fixture decision](decisions/0002-local-iq-fixtures.md) permits
+Rust-only recording/playback of at most three selected windows under `.surf/iq/`.
+Only metadata leaves that path; recorded playback is always labeled as such.
+Offline TX028 diagnostics may reuse the existing Rust inspector's filtered
+channel through a Rust callback. It feeds only the same private decoder pipe;
+the callback adds no sample-bearing Python or MCP interface.
 
 ## Layer 2: Python Analysis
 
@@ -52,6 +64,17 @@ MCP tools must return structured summaries only.
 ## Layer 4: LLM Analyst
 
 The LLM is an RF analyst that reasons over event summaries, clusters, and anomalies. It never sees raw IQ.
+
+The proposed [guided reverse-engineering workflow](guided-reverse-engineering.md)
+also makes the LLM an experiment planner and candidate-decoder author. Rust would
+compute bounded diagnostic summaries from retained samples; Python could render
+approved aggregates, and MCP would expose evidence and validation outcomes. Skills
+or playbooks guide tool selection and interpretation, not sample access or
+execution privileges. These are target responsibilities, not implemented MCP
+capabilities. New diagnostic/artifact contracts and a constrained candidate-runner
+contract must be defined before integration. In particular, LLM-generated
+configurations require an explicit extension to decision 0001's fixed-profile
+contract; this workflow does not change the existing IQ ownership exceptions.
 
 ## Prototype Delivery Sequence
 

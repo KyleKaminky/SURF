@@ -1,0 +1,107 @@
+{
+  "repository": "https://github.com/merbanan/rtl_433",
+  "commit": "0c85f7ad3566ff6aefd8aedad569d05023c0c70c",
+  "verification": "Git blob SHA-1 includes the blob header; all listed source files must match exactly.",
+  "files": [
+    {
+      "path": "src/devices/flex.c",
+      "git_blob_sha1": "462f6c73275c0199cf53ab4607e520ae0d7ab4d1"
+    },
+    {
+      "path": "src/bitbuffer.c",
+      "git_blob_sha1": "911465fb10d02274384f3b97ab049241959e80c8"
+    },
+    {
+      "path": "src/bit_util.c",
+      "git_blob_sha1": "4e007af177e067858b3005249154c739e644ba19"
+    },
+    {
+      "path": "src/optparse.c",
+      "git_blob_sha1": "a52a3cf5c66656ad9bfabcb20944ac2e1a15c856"
+    },
+    {
+      "path": "src/data.c",
+      "git_blob_sha1": "2349fab00533b8b93f3420a5148ce06713a87c40"
+    },
+    {
+      "path": "src/abuf.c",
+      "git_blob_sha1": "dc9278703a8c7780bfa2b05ef90c0c422b172f36"
+    },
+    {
+      "path": "src/decoder_util.c",
+      "git_blob_sha1": "7698596c3056b73790051667895c64273eb29838"
+    },
+    {
+      "path": "include/abuf.h",
+      "git_blob_sha1": "3ea7e71a832801ffc378b407c45783bdb0fd1864"
+    },
+    {
+      "path": "include/rtl_433_devices.h",
+      "git_blob_sha1": "a151a6c9b6630d09d57e7de5c7a6ba0514378b1d"
+    },
+    {
+      "path": "include/data.h",
+      "git_blob_sha1": "6c8247b330b01ed2ad5ad4664639b62c41dd592f"
+    },
+    {
+      "path": "include/r_device.h",
+      "git_blob_sha1": "42a5d5ef2f61e50f7e82465e38b7f9d164f1ef7d"
+    },
+    {
+      "path": "include/bitbuffer.h",
+      "git_blob_sha1": "eacaa964bc84d9b0e4e8c6697c154eb6b104cb19"
+    },
+    {
+      "path": "include/optparse.h",
+      "git_blob_sha1": "ddd58f3580805ad3fdeb7bed3040bb69846e2a2e"
+    },
+    {
+      "path": "include/decoder_util.h",
+      "git_blob_sha1": "8a4353cb93bdc29620a25bae7ccb49fdeeb2da70"
+    },
+    {
+      "path": "include/c_util.h",
+      "git_blob_sha1": "5845fe6fb2dbf4459fbfb0957b58e4f2a74d9967"
+    },
+    {
+      "path": "include/fatal.h",
+      "git_blob_sha1": "c802874cb0480d91297693993cbd993568d0264e"
+    },
+    {
+      "path": "include/bit_util.h",
+      "git_blob_sha1": "5c0ff2f4f333ddd32f9369d0a211b0685a26e71e"
+    },
+    {
+      "path": "include/decoder.h",
+      "git_blob_sha1": "e6d2eee8a875e99425a2f02f141025eb8ce16b14"
+    },
+    {
+      "path": "src/pulse_slicer.c",
+      "git_blob_sha1": "08a85d3997d3c18a6d2435e35b4806c8b46f66cc"
+    },
+    {
+      "path": "include/pulse_slicer.h",
+      "git_blob_sha1": "8e5916030fbc27dde71a4b62f41130cd6c660a2c"
+    },
+    {
+      "path": "include/pulse_data.h",
+      "git_blob_sha1": "1820b6ecef4c64553743fd2a208f95b18af43968"
+    },
+    {
+      "path": "include/pulse_detect.h",
+      "git_blob_sha1": "af75e1d96a92e16b19c449a0b2562fc25d8e92dd"
+    },
+    {
+      "path": "include/compat_time.h",
+      "git_blob_sha1": "e6f2f485dfac4d6b2738ef5b4d2c1682e1b3c047"
+    },
+    {
+      "path": "include/logger.h",
+      "git_blob_sha1": "1649e3c4ebbfa408d4cc372b9d0769b54fca3c6f"
+    },
+    {
+      "path": "src/logger.c",
+      "git_blob_sha1": "dce0404b6f4839b3d4b5431e6fbf95e87baef39a"
+    }
+  ]
+}

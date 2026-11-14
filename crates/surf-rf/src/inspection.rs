@@ -211,6 +211,27 @@ impl SignalInspector {
     }
 
     pub fn push(&mut self, samples: &[Complex32], first_sample: u64) {
+        self.push_inner(samples, first_sample, |_, _| {});
+    }
+
+    /// Offline TX028 evaluation only. Filtered IQ stays with a Rust callback;
+    /// time is the existing delay-compensated sample-center estimate in seconds.
+    #[cfg(feature = "tx028-iq-evaluation")]
+    pub fn push_with_channel(
+        &mut self,
+        samples: &[Complex32],
+        first_sample: u64,
+        output: impl FnMut(Complex32, f64),
+    ) {
+        self.push_inner(samples, first_sample, output);
+    }
+
+    fn push_inner(
+        &mut self,
+        samples: &[Complex32],
+        first_sample: u64,
+        mut output: impl FnMut(Complex32, f64),
+    ) {
         if self.expected_sample.is_some_and(|n| n != first_sample) {
             self.gaps += 1;
             self.reset_channel();
@@ -252,11 +273,11 @@ impl SignalInspector {
             for (x, coefficient) in right.iter().chain(left).zip(&self.fir) {
                 filtered += *x * *coefficient;
             }
+            let delay = (TAPS / 2 * self.decimation) as f64 + 1.5 * (self.decimation - 1) as f64;
+            let sample_time = (first_sample as f64 + index as f64 - delay).max(0.0) / self.rate;
+            output(filtered, sample_time);
             if self.window.is_empty() {
-                let delay =
-                    (TAPS / 2 * self.decimation) as f64 + 1.5 * (self.decimation - 1) as f64;
-                self.window_start =
-                    (first_sample as f64 + index as f64 - delay).max(0.0) / self.rate;
+                self.window_start = sample_time;
             }
             self.window.push(filtered);
             if self.window.len() == WINDOW {

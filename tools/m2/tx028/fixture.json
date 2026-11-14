@@ -1,0 +1,479 @@
+{
+  "schema": "surf.tx028_candidate_fixture.v1",
+  "source": "synthetic_demodulated_bits",
+  "fcc_id": "A25-TX028",
+  "reference": "https://gist.github.com/patrickdk77/035c6d6e3872828edc8c0487469bb6a3/1bad3b85c259c1388a63f78f8d690bb1e0533de2",
+  "assumptions": [
+    "24-bit candidate frame and command meanings come from a third-party reverse-engineering note, not a manufacturer packet specification.",
+    "Exactly three identical rows is a conservative SURF fixture input contract, not a measured transmitter repetition count.",
+    "400/800 microsecond PWM timing and framing are provisional; these tests bypass pulse slicing and IQ.",
+    "No checksum or authentication is established.",
+    "Toggle commands do not establish fan/light state.",
+    "The user confirmed the RS suffix. The family reference's color-cycle command remains unsupported for this selected variant."
+  ],
+  "cases": [
+    {
+      "name": "fan_high",
+      "rows": [
+        {
+          "bits": 24,
+          "hex": "fc6a74"
+        },
+        {
+          "bits": 24,
+          "hex": "fc6a74"
+        },
+        {
+          "bits": 24,
+          "hex": "fc6a74"
+        }
+      ],
+      "expected_parser_records": 1,
+      "expected": {
+        "outcome": "decoded_candidate",
+        "address_code": 10,
+        "command_code": 116,
+        "action": "fan_speed",
+        "requested_speed": "high"
+      }
+    },
+    {
+      "name": "fan_medium",
+      "rows": [
+        {
+          "bits": 24,
+          "hex": "fc6a75"
+        },
+        {
+          "bits": 24,
+          "hex": "fc6a75"
+        },
+        {
+          "bits": 24,
+          "hex": "fc6a75"
+        }
+      ],
+      "expected_parser_records": 1,
+      "expected": {
+        "outcome": "decoded_candidate",
+        "address_code": 10,
+        "command_code": 117,
+        "action": "fan_speed",
+        "requested_speed": "medium"
+      }
+    },
+    {
+      "name": "fan_low",
+      "rows": [
+        {
+          "bits": 24,
+          "hex": "fc6a76"
+        },
+        {
+          "bits": 24,
+          "hex": "fc6a76"
+        },
+        {
+          "bits": 24,
+          "hex": "fc6a76"
+        }
+      ],
+      "expected_parser_records": 1,
+      "expected": {
+        "outcome": "decoded_candidate",
+        "address_code": 10,
+        "command_code": 118,
+        "action": "fan_speed",
+        "requested_speed": "low"
+      }
+    },
+    {
+      "name": "fan_off",
+      "rows": [
+        {
+          "bits": 24,
+          "hex": "fc6a77"
+        },
+        {
+          "bits": 24,
+          "hex": "fc6a77"
+        },
+        {
+          "bits": 24,
+          "hex": "fc6a77"
+        }
+      ],
+      "expected_parser_records": 1,
+      "expected": {
+        "outcome": "decoded_candidate",
+        "address_code": 10,
+        "command_code": 119,
+        "action": "fan_off"
+      }
+    },
+    {
+      "name": "power_toggle_a",
+      "rows": [
+        {
+          "bits": 24,
+          "hex": "fc6a7e"
+        },
+        {
+          "bits": 24,
+          "hex": "fc6a7e"
+        },
+        {
+          "bits": 24,
+          "hex": "fc6a7e"
+        }
+      ],
+      "expected_parser_records": 1,
+      "expected": {
+        "outcome": "decoded_candidate",
+        "address_code": 10,
+        "command_code": 126,
+        "action": "power_toggle"
+      }
+    },
+    {
+      "name": "power_toggle_b",
+      "rows": [
+        {
+          "bits": 24,
+          "hex": "fc6a7d"
+        },
+        {
+          "bits": 24,
+          "hex": "fc6a7d"
+        },
+        {
+          "bits": 24,
+          "hex": "fc6a7d"
+        }
+      ],
+      "expected_parser_records": 1,
+      "expected": {
+        "outcome": "decoded_candidate",
+        "address_code": 10,
+        "command_code": 125,
+        "action": "power_toggle"
+      }
+    },
+    {
+      "name": "light_toggle_a",
+      "rows": [
+        {
+          "bits": 24,
+          "hex": "fc6a72"
+        },
+        {
+          "bits": 24,
+          "hex": "fc6a72"
+        },
+        {
+          "bits": 24,
+          "hex": "fc6a72"
+        }
+      ],
+      "expected_parser_records": 1,
+      "expected": {
+        "outcome": "decoded_candidate",
+        "address_code": 10,
+        "command_code": 114,
+        "action": "light_toggle"
+      }
+    },
+    {
+      "name": "light_toggle_b",
+      "rows": [
+        {
+          "bits": 24,
+          "hex": "fc6a71"
+        },
+        {
+          "bits": 24,
+          "hex": "fc6a71"
+        },
+        {
+          "bits": 24,
+          "hex": "fc6a71"
+        }
+      ],
+      "expected_parser_records": 1,
+      "expected": {
+        "outcome": "decoded_candidate",
+        "address_code": 10,
+        "command_code": 113,
+        "action": "light_toggle"
+      }
+    },
+    {
+      "name": "light_dim",
+      "rows": [
+        {
+          "bits": 24,
+          "hex": "fc6a6e"
+        },
+        {
+          "bits": 24,
+          "hex": "fc6a6e"
+        },
+        {
+          "bits": 24,
+          "hex": "fc6a6e"
+        }
+      ],
+      "expected_parser_records": 1,
+      "expected": {
+        "outcome": "decoded_candidate",
+        "address_code": 10,
+        "command_code": 110,
+        "action": "light_dim"
+      }
+    },
+    {
+      "name": "color_cycle_unsupported_for_rs",
+      "rows": [
+        {
+          "bits": 24,
+          "hex": "fc6a6d"
+        },
+        {
+          "bits": 24,
+          "hex": "fc6a6d"
+        },
+        {
+          "bits": 24,
+          "hex": "fc6a6d"
+        }
+      ],
+      "expected_parser_records": 1,
+      "expected": {
+        "outcome": "unsupported_command",
+        "address_code": 10,
+        "command_code": 109
+      }
+    },
+    {
+      "name": "address_0",
+      "rows": [
+        {
+          "bits": 24,
+          "hex": "fc6074"
+        },
+        {
+          "bits": 24,
+          "hex": "fc6074"
+        },
+        {
+          "bits": 24,
+          "hex": "fc6074"
+        }
+      ],
+      "expected_parser_records": 1,
+      "expected": {
+        "outcome": "decoded_candidate",
+        "address_code": 0,
+        "command_code": 116,
+        "action": "fan_speed",
+        "requested_speed": "high"
+      }
+    },
+    {
+      "name": "address_15",
+      "rows": [
+        {
+          "bits": 24,
+          "hex": "fc6f74"
+        },
+        {
+          "bits": 24,
+          "hex": "fc6f74"
+        },
+        {
+          "bits": 24,
+          "hex": "fc6f74"
+        }
+      ],
+      "expected_parser_records": 1,
+      "expected": {
+        "outcome": "decoded_candidate",
+        "address_code": 15,
+        "command_code": 116,
+        "action": "fan_speed",
+        "requested_speed": "high"
+      }
+    },
+    {
+      "name": "short_frame",
+      "rows": [
+        {
+          "bits": 23,
+          "hex": "fc6a74"
+        },
+        {
+          "bits": 23,
+          "hex": "fc6a74"
+        },
+        {
+          "bits": 23,
+          "hex": "fc6a74"
+        }
+      ],
+      "expected_parser_records": 0,
+      "expected": {
+        "outcome": "no_message"
+      }
+    },
+    {
+      "name": "long_frame",
+      "rows": [
+        {
+          "bits": 25,
+          "hex": "fc6a7400"
+        },
+        {
+          "bits": 25,
+          "hex": "fc6a7400"
+        },
+        {
+          "bits": 25,
+          "hex": "fc6a7400"
+        }
+      ],
+      "expected_parser_records": 0,
+      "expected": {
+        "outcome": "no_message"
+      }
+    },
+    {
+      "name": "wrong_prefix",
+      "rows": [
+        {
+          "bits": 24,
+          "hex": "ec6a74"
+        },
+        {
+          "bits": 24,
+          "hex": "ec6a74"
+        },
+        {
+          "bits": 24,
+          "hex": "ec6a74"
+        }
+      ],
+      "expected_parser_records": 0,
+      "expected": {
+        "outcome": "no_message"
+      }
+    },
+    {
+      "name": "two_repeats",
+      "rows": [
+        {
+          "bits": 24,
+          "hex": "fc6a74"
+        },
+        {
+          "bits": 24,
+          "hex": "fc6a74"
+        }
+      ],
+      "expected_parser_records": 0,
+      "expected": {
+        "outcome": "no_message"
+      }
+    },
+    {
+      "name": "conflicting_repeats",
+      "rows": [
+        {
+          "bits": 24,
+          "hex": "fc6a74"
+        },
+        {
+          "bits": 24,
+          "hex": "fc6a74"
+        },
+        {
+          "bits": 24,
+          "hex": "fc6a75"
+        }
+      ],
+      "expected_parser_records": 0,
+      "expected": {
+        "outcome": "no_message"
+      }
+    },
+    {
+      "name": "extra_row_before_repeats",
+      "rows": [
+        {
+          "bits": 24,
+          "hex": "fc6a75"
+        },
+        {
+          "bits": 24,
+          "hex": "fc6a74"
+        },
+        {
+          "bits": 24,
+          "hex": "fc6a74"
+        },
+        {
+          "bits": 24,
+          "hex": "fc6a74"
+        }
+      ],
+      "expected_parser_records": 0,
+      "expected": {
+        "outcome": "no_message"
+      }
+    },
+    {
+      "name": "shifted_prefix",
+      "rows": [
+        {
+          "bits": 24,
+          "hex": "0fc674"
+        },
+        {
+          "bits": 24,
+          "hex": "0fc674"
+        },
+        {
+          "bits": 24,
+          "hex": "0fc674"
+        }
+      ],
+      "expected_parser_records": 1,
+      "expected": {
+        "outcome": "invalid_frame"
+      }
+    },
+    {
+      "name": "unknown_command",
+      "rows": [
+        {
+          "bits": 24,
+          "hex": "fc6aff"
+        },
+        {
+          "bits": 24,
+          "hex": "fc6aff"
+        },
+        {
+          "bits": 24,
+          "hex": "fc6aff"
+        }
+      ],
+      "expected_parser_records": 1,
+      "expected": {
+        "outcome": "unsupported_command",
+        "address_code": 10,
+        "command_code": 255
+      }
+    }
+  ],
+  "device_model": "TX028-RS"
+}

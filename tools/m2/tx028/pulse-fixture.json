@@ -1,0 +1,297 @@
+{
+  "schema": "surf.tx028_rs_pulse_fixture.v1",
+  "source": "synthetic_pulse_durations",
+  "device_model": "TX028-RS",
+  "reference": "https://gist.github.com/patrickdk77/035c6d6e3872828edc8c0487469bb6a3/1bad3b85c259c1388a63f78f8d690bb1e0533de2",
+  "rc_switch_reference": {
+    "commit": "436a74b03f3dc17a29ee327af29d5a05d77f94b9",
+    "file": "RCSwitch.cpp",
+    "git_blob_sha1": "99d3cc1e82fb5686a535e07044f34284928431c8",
+    "url": "https://github.com/sui77/rc-switch/blob/436a74b03f3dc17a29ee327af29d5a05d77f94b9/RCSwitch.cpp"
+  },
+  "model": {
+    "unit_us": 400,
+    "sync": [
+      34,
+      1
+    ],
+    "zero": [
+      1,
+      2
+    ],
+    "one": [
+      2,
+      1
+    ],
+    "inverted": true,
+    "window": "three complete rows between long sync gaps",
+    "assumptions": [
+      "400-us high sync marker plus 24 payload bits forms each complete 25-pulse row.",
+      "Leading partial rows and trailing markers are deliberately represented in rejection cases.",
+      "This duration model comes from a public reference; no timing, polarity, or framing has been measured from the user's remote.",
+      "Exactly three repeated rows is a bounded fixture batch, not a count of button presses."
+    ]
+  },
+  "cases": [
+    {
+      "name": "pulse_high",
+      "hex_rows": [
+        "fc6a74",
+        "fc6a74",
+        "fc6a74"
+      ],
+      "transform": "none",
+      "profile": "pulse",
+      "expected_parser_records": 1,
+      "expected": {
+        "outcome": "decoded_candidate",
+        "address_code": 10,
+        "command_code": 116,
+        "action": "fan_speed",
+        "requested_speed": "high"
+      }
+    },
+    {
+      "name": "pulse_light_dim",
+      "hex_rows": [
+        "fc6a6e",
+        "fc6a6e",
+        "fc6a6e"
+      ],
+      "transform": "none",
+      "profile": "pulse",
+      "expected_parser_records": 1,
+      "expected": {
+        "outcome": "decoded_candidate",
+        "address_code": 10,
+        "command_code": 110,
+        "action": "light_dim"
+      }
+    },
+    {
+      "name": "pulse_address_zero",
+      "hex_rows": [
+        "fc6074",
+        "fc6074",
+        "fc6074"
+      ],
+      "transform": "none",
+      "profile": "pulse",
+      "expected_parser_records": 1,
+      "expected": {
+        "outcome": "decoded_candidate",
+        "address_code": 0,
+        "command_code": 116,
+        "action": "fan_speed",
+        "requested_speed": "high"
+      }
+    },
+    {
+      "name": "pulse_address_fifteen",
+      "hex_rows": [
+        "fc6f74",
+        "fc6f74",
+        "fc6f74"
+      ],
+      "transform": "none",
+      "profile": "pulse",
+      "expected_parser_records": 1,
+      "expected": {
+        "outcome": "decoded_candidate",
+        "address_code": 15,
+        "command_code": 116,
+        "action": "fan_speed",
+        "requested_speed": "high"
+      }
+    },
+    {
+      "name": "pulse_jitter_within_tolerance",
+      "hex_rows": [
+        "fc6a74",
+        "fc6a74",
+        "fc6a74"
+      ],
+      "transform": "jitter",
+      "profile": "pulse",
+      "expected_parser_records": 1,
+      "expected": {
+        "outcome": "decoded_candidate",
+        "address_code": 10,
+        "command_code": 116,
+        "action": "fan_speed",
+        "requested_speed": "high"
+      }
+    },
+    {
+      "name": "pulse_old_payload_profile",
+      "hex_rows": [
+        "fc6a74",
+        "fc6a74",
+        "fc6a74"
+      ],
+      "transform": "none",
+      "profile": "payload",
+      "expected_parser_records": 0,
+      "expected": {
+        "outcome": "no_message"
+      }
+    },
+    {
+      "name": "pulse_reversed_polarity",
+      "hex_rows": [
+        "fc6a74",
+        "fc6a74",
+        "fc6a74"
+      ],
+      "transform": "reverse_polarity",
+      "profile": "pulse",
+      "expected_parser_records": 0,
+      "expected": {
+        "outcome": "no_message"
+      }
+    },
+    {
+      "name": "pulse_missing_sync_marker",
+      "hex_rows": [
+        "fc6a74",
+        "fc6a74",
+        "fc6a74"
+      ],
+      "transform": "omit_sync",
+      "profile": "pulse",
+      "expected_parser_records": 0,
+      "expected": {
+        "outcome": "no_message"
+      }
+    },
+    {
+      "name": "pulse_invalid_width",
+      "hex_rows": [
+        "fc6a74",
+        "fc6a74",
+        "fc6a74"
+      ],
+      "transform": "invalid_width",
+      "profile": "pulse",
+      "expected_parser_records": 0,
+      "expected": {
+        "outcome": "no_message"
+      }
+    },
+    {
+      "name": "pulse_two_repeats",
+      "hex_rows": [
+        "fc6a74",
+        "fc6a74"
+      ],
+      "transform": "none",
+      "profile": "pulse",
+      "expected_parser_records": 0,
+      "expected": {
+        "outcome": "no_message"
+      }
+    },
+    {
+      "name": "pulse_conflicting_repeats",
+      "hex_rows": [
+        "fc6a74",
+        "fc6a74",
+        "fc6a75"
+      ],
+      "transform": "none",
+      "profile": "pulse",
+      "expected_parser_records": 0,
+      "expected": {
+        "outcome": "no_message"
+      }
+    },
+    {
+      "name": "pulse_wrong_prefix",
+      "hex_rows": [
+        "ec6a74",
+        "ec6a74",
+        "ec6a74"
+      ],
+      "transform": "none",
+      "profile": "pulse",
+      "expected_parser_records": 0,
+      "expected": {
+        "outcome": "no_message"
+      }
+    },
+    {
+      "name": "pulse_long_gap_splits_batch",
+      "hex_rows": [
+        "fc6a74",
+        "fc6a74",
+        "fc6a74"
+      ],
+      "transform": "long_gap",
+      "profile": "pulse",
+      "expected_parser_records": 0,
+      "expected": {
+        "outcome": "no_message"
+      }
+    },
+    {
+      "name": "pulse_leading_partial_row",
+      "hex_rows": [
+        "fc6a74",
+        "fc6a74",
+        "fc6a74"
+      ],
+      "transform": "leading_partial",
+      "profile": "pulse",
+      "expected_parser_records": 0,
+      "expected": {
+        "outcome": "no_message"
+      }
+    },
+    {
+      "name": "pulse_trailing_sync_marker",
+      "hex_rows": [
+        "fc6a74",
+        "fc6a74",
+        "fc6a74"
+      ],
+      "transform": "trailing_sync",
+      "profile": "pulse",
+      "expected_parser_records": 0,
+      "expected": {
+        "outcome": "no_message"
+      }
+    },
+    {
+      "name": "pulse_unknown_command",
+      "hex_rows": [
+        "fc6aff",
+        "fc6aff",
+        "fc6aff"
+      ],
+      "transform": "none",
+      "profile": "pulse",
+      "expected_parser_records": 1,
+      "expected": {
+        "outcome": "unsupported_command",
+        "address_code": 10,
+        "command_code": 255
+      }
+    },
+    {
+      "name": "pulse_color_cycle_unsupported_for_rs",
+      "hex_rows": [
+        "fc6a6d",
+        "fc6a6d",
+        "fc6a6d"
+      ],
+      "transform": "none",
+      "profile": "pulse",
+      "expected_parser_records": 1,
+      "expected": {
+        "outcome": "unsupported_command",
+        "address_code": 10,
+        "command_code": 109
+      }
+    }
+  ]
+}
