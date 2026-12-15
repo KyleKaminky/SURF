@@ -1,227 +1,141 @@
-# SURF
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/surf-dark.png">
+    <img src="docs/assets/surf.png" width="430" alt="SURF">
+  </picture>
+</h1>
 
-Signal Understanding & Radio Forensics.
+<p align="center">
+  <strong>Signal Understanding &amp; Radio Forensics</strong><br>
+  A receive-only MCP server for exploring radio signals from chat.
+</p>
 
-SURF is an event-driven RF observability system. The Rust layer keeps raw IQ local to the DSP process, reduces it into structured RF events, and emits newline-delimited JSON. Python analysis consumes those events for clustering and history. The MCP layer exposes only structured summaries to an LLM analyst.
+<p align="center">
+  <a href="#get-started">Get started</a> ·
+  <a href="docs/demo.md">Demo prompts</a> ·
+  <a href="docs/investigations.md">How investigations work</a> ·
+  <a href="docs/architecture.md">Architecture</a>
+</p>
 
-## Product Direction
+> Investigate 92.25–92.75 MHz for 60 seconds. Pick a signal, show its live
+> waterfall and try decoding it.
 
-SURF is growing into a conversational RF observatory that combines trustworthy
-signal observations with selective protocol decoding, personal investigation,
-watches, and historical comparison.
+SURF ranks signals by how often they appear, how strong they are and what
+earlier surveys found. In a HackRF One test, it picked a peak at **92.511288 MHz**
+and tuned to **92.5 MHz** for a separate FM RDS listen. It recovered the service
+name **Altitude** from 207 checked groups. The report shows why SURF chose
+the peak, when it listened and whether it dropped samples.
 
-Read the [product specification](docs/product-spec.md) for the intended user
-experience, requirements, current milestone, acceptance gates, and deferred
-ideas. It guides development priorities; the implementation notes below
-describe what exists today. Coding contributors should also read
-[AGENTS.md](AGENTS.md).
+![Simulated SURF waterfall with a peak-hold trace above three intermittent signals. Frequency increases to the right and time runs downward.](docs/assets/waterfall.png)
 
-## MVP Architecture
+*Waterfall from the built-in simulator. In the interactive report, inspect
+individual bins, replay the capture or save a PNG.*
 
-```text
-HackRF One / Simulator
-        |
-        v
-Rust DSP event generator  ->  RF event NDJSON
-        |
-        v
-Python analysis layer     ->  device clusters and summaries
-        |
-        v
-MCP tools                 ->  LLM RF analyst
+## Get started
+
+Use macOS or Linux with [uv](https://docs.astral.sh/uv/), Python 3.11+ and
+[stable Rust](https://rustup.rs/). You can run the first investigation without
+a radio. For live reception, install libhackrf and connect a HackRF One with
+an antenna suited to the band.
+
+### 1. Build from the checkout
+
+```sh
+git clone https://github.com/KyleKaminky/SURF.git
+cd SURF
+uv sync --frozen --dev
+cargo build --release --locked -p surf-rf --bin surf-rf --example broadcast
 ```
 
-## Current Status
+### 2. Connect your chat client
 
-Implemented now:
+Add SURF as a local **stdio** server. For clients that use `mcpServers`,
+replace the checkout path below with the absolute path to the directory you built.
 
-- Rust `surf-rf` binary
-- Simulated IQ source for local development
-- HackRF CLI source using `hackrf_transfer`
-- Experimental persistent `hackrf-native` source using libhackrf directly
-- Bounded IQ buffer pool, sample-position timing, and host queue drop counters
-- Interruptible capture deadlines and Ctrl-C/SIGTERM handling
-- FFT snapshots using `rustfft`
-- Simple burst detection
-- Conservative `UNKNOWN` modulation until a validated classifier is implemented
-- Structured RF events as NDJSON
-- Opt-in multi-region detection and bounded signal observation tracking in Rust
-- Configurable observation confirmation with explicit filtered-track counters
-- Python analyzer skeleton for recent events and frequency-based clusters
-- SQLite-backed structured event and survey storage
-- MCP survey tools for background RF surveys and structured results
-- Bounded observation SQLite storage, a supervised metadata collector, and MCP observation queries
-- Exclusive receiver control, bounded monitoring sessions, and metadata-only frequency-watch alerts
-- On-demand narrow-channel inspection, residual carrier correction, and experimental OOK/FSK/AM-like evidence
-- Versioned inspection plots with amplitude-gated I/Q density and quantile-banded time traces
-- Known-truth synthetic modulation gallery for classifier development
-- On-demand 100-200 kHz spectral co-occurrence inspection with bounded component metadata
-- Bounded, paginated signal episodes with sweep tracks and per-window wide spectral evidence
-- Bounded native HackRF sweeps with per-dwell coverage, health, and candidate metadata
-
-The normal SURF runtime keeps raw IQ in Rust. Bounded opt-in development probes
-may send selected IQ to a pinned local rtl_433 child through a private pipe;
-see [the ownership decision](docs/decisions/0001-local-decoder-iq-evaluation.md).
-
-The direct Rust receiver powers fixed monitoring, watches, inspection, and bounded
-native sweeps. The older Python MCP survey runner still uses the CLI backend and
-is retained only for compatibility.
-See [receiver development notes](docs/receiver.md) for validation and limitations.
-See [signal observations](docs/observations.md) for the new `--output observations`
-mode, merge rules, and versioned schema. The legacy survey path still consumes frame events.
-The new [observation collector and MCP queries](docs/observation-service.md) store
-metadata only, with bounded retention. Monitoring and frequency watches can now be
-started/stopped through MCP or run from the terminal with `surf-watch`. Remaining
-work includes alert delivery, long-duration sweep validation, and coordinating
-inspection or watches with time-shared surveys.
-
-See [signal inspection](docs/signal-inspection.md) for bounded IQ-density diagnostics,
-experimental OOK/FSK/AM/FM-like evidence, MCP inspection tools, synthetic
-fixtures, and standalone plot reports.
-See [wide spectral inspection](docs/wide-inspection.md) for grouped peak and
-same-frame overlap evidence without a modulation claim.
-See [signal episodes](docs/signal-episodes.md) for the unified metadata-only
-activity view across sweeps and wide inspection.
-See [native sweeps](docs/native-sweeps.md) for long-running range discovery and
-explicit, intermittent coverage. See [adaptive sweeps](docs/adaptive-sweeps.md)
-for quick looks, revisited targets, and bounded modulation inspection. The
-older frame-event survey is not the recommended long-scan path.
-The normal activity/watch stream still reports UNKNOWN modulation.
-
-The [survey-to-decoder development probe](docs/m2-survey-decode.md) can select
-one observed frequency, retain up to three memory-only windows, and try
-rtl_433's built-in decoders after reception stops. Its results are experimental
-and are not yet part of the MCP chat workflow.
-
-## Quick Start
-
-Install/sync the Python environment with `uv`:
-
-```bash
-uv sync --dev
+```json
+{
+  "mcpServers": {
+    "surf": {
+      "command": "uv",
+      "args": ["--directory", "/absolute/path/to/SURF", "run", "--frozen", "surf-mcp"]
+    }
+  }
+}
 ```
 
-Install Rust, then run the simulated source:
+If your client cannot find `uv`, use its absolute path. Reconnect after
+updates and start a fresh chat. [Check your connection](docs/observation-service.md#connect-a-chat-client)
+with `get_runtime_info` if the investigation tools are missing.
 
-```bash
-cargo run -p surf-rf -- \
-  --source simulated \
-  --center-freq-hz 433920000 \
-  --sample-rate-hz 2000000 \
-  --fft-size 2048 \
-  --frames 25
+### 3. Try the simulator
+
+> Use SURF in simulation only. Investigate 97.16–97.66 MHz for 15 seconds.
+> Follow one peak, show me the waterfall, try FM RDS and link the report.
+
+Open the local HTML report on the computer running SURF. The separate RDS
+fixture at **97.3 MHz** should return **SURF FM** and program ID **C0DE**.
+The simulated survey, waterfall and decoder each use independent signals.
+
+For a live test, ask SURF to check your HackRF and try the opening prompt
+around a strong local FM station. Decoding is opt-in. A sweep visits each
+frequency intermittently, and the receiver can run one job at a time.
+
+## Explore further
+
+| Ask SURF to… | What you get |
+| --- | --- |
+| [Survey a range](docs/native-sweeps.md#try-the-survey-workflow) or [revisit active channels](docs/adaptive-sweeps.md) | A timeline of detections, listening windows and coverage gaps |
+| Inspect a [wide](docs/wide-inspection.md) or [narrow](docs/signal-inspection.md) channel | A live waterfall or a provisional modulation estimate with diagnostic plots |
+| [Decode public broadcasts](docs/broadcast.md) | FM RDS, ADS-B, AIS and APRS results with timing and receiver health |
+| [Compare surveys](docs/history.md) and [find recurring signals](docs/history.md#activity-over-time) | Comparable listening time, heatmaps, observed intervals and personal labels |
+| [Watch a frequency](docs/observation-service.md#background-watches) for [new activity](docs/change-watch.md) | A match in chat or an explicitly requested background desktop alert |
+| [Study a remote you own](docs/guided-reverse-engineering.md) | Pulse timing, repeated patterns and a guided blind test |
+
+The bundled [chart skill](.agents/skills/surf-charts/SKILL.md) helps a chat
+client choose a plot. [Optional skills](docs/skills.md) can build specialized
+views from the same reports and [live metadata](docs/broadcast.md#live-metadata).
+
+### Optional sensor decoding with rtl_433
+
+With CMake, a C compiler and curl installed, build the pinned, radio-disabled
+decoder and run the synthetic controls.
+
+```sh
+uv run --frozen python tools/m2/prepare_decoder.py
 ```
 
-With libhackrf installed and a HackRF One connected, build once and try direct reception
-(macOS/Linux). This is a fixed-frequency observation, not a range scan:
+> Run a simulated discovery from 433.05 to 434.79 MHz. Show the decoded
+> sensor readings, the damaged checksum control and the skipped triggers.
 
-```bash
-cargo build --release -p surf-rf
-./target/release/surf-rf \
-  --source hackrf-native \
-  --center-freq-hz 434100000 \
-  --sample-rate-hz 8000000 \
-  --burst-threshold-db 18 \
-  --duration-seconds 60
-```
+Expect **21.5 °C** and **42% humidity** from the valid fixture and no message
+from the damaged one. [Live discovery](docs/m2-survey-decode.md) requires a
+fresh listen. A frequency match alone cannot identify a device.
 
-libhackrf is loaded at runtime from Homebrew, MacPorts, or the system loader.
-Override discovery with `--hackrf-library /absolute/path/to/libhackrf.dylib`.
-The radio is opened once for the capture. Only structured events go to stdout;
-a final `capture_summary` with counters goes to stderr. Omit `--duration-seconds`
-for continuous capture; Ctrl-C stops it. No automatic reconnection is implemented yet.
+## What stays on your machine
 
-The original CLI backend remains available:
+Rust handles raw samples. The chat client receives structured measurements
+and decoder results. No MCP tool exports raw IQ. The [optional decoder](docs/decisions/0001-local-decoder-iq-evaluation.md)
+processes up to three half-second windows through a private local pipe.
 
-```bash
-cargo run -p surf-rf -- \
-  --source hackrf \
-  --hackrf-transfer-path /opt/local/bin/hackrf_transfer \
-  --center-freq-hz 433920000 \
-  --sample-rate-hz 2000000 \
-  --fft-size 2048 \
-  --dc-suppression-bins 5
-```
+SURF stores observations in `.surf/observations.sqlite3` for up to seven days
+within [size and row limits](docs/observation-service.md#memory-and-disk-bounds).
+Investigation, decoder and broadcast histories each retain 256 summaries.
+Saved labels, HTML reports and exported streams can outlast those histories.
+Review timestamps, broadcast identifiers, coordinates and remote patterns
+before sharing.
 
-DC suppression leaves a blind interval around the tuning center. Tune away from the exact
-frequency you want to observe. Power is relative FFT-bin dBFS, not calibrated dBm.
+## Development
 
-Pipe events into the Python analyzer:
+See [AGENTS.md](AGENTS.md), the [product specification](docs/product-spec.md)
+and [receiver notes](docs/receiver.md). The default tests run without a radio.
+Native ABI tests use `cc`. The [decoder checks](docs/m2-survey-decode.md#verification-and-limits)
+cover the optional worker.
 
-```bash
-cargo run -p surf-rf -- --source simulated --frames 100 \
-  | uv run surf-analysis
-```
-
-Run Python tests:
-
-```bash
-uv run pytest
-```
-
-Rust validation and the repeatable DSP-only benchmark:
-
-```bash
-cargo test -p surf-rf
-cargo clippy -p surf-rf --all-targets -- -D warnings
-cargo bench -p surf-rf --bench detector
-```
-
-The native ABI tests build a small test-only C library with `cc`; no radio is required.
-
-## MCP Sweep Workflow
-
-Run the MCP server:
-
-```bash
-uv run surf-mcp
-```
-
-An MCP-capable LLM client can then call:
-
-- `start_native_sweep(start_freq_hz, end_freq_hz, duration_seconds, dwell_seconds, sample_rate_hz=8000000)`
-- `start_adaptive_sweep(start_freq_hz, end_freq_hz, duration_seconds=1200, scan_seconds=0.5, hold_seconds=5, target_signal_seconds=5)`
-- `get_native_sweep_status(run_id)`
-- `get_native_sweep_results(run_id)`
-- `get_signal_episodes(run_id, limit=50, offset=0)`
-- `list_native_sweep_dwells(run_id, limit, offset)`
-- `stop_native_sweep(run_id)`
-- `list_recent_events(limit)`
-- `get_band_summary(band)`
-- `get_device_clusters()`
-
-The intended analyst workflow is:
-
-```text
-start_native_sweep(300000000, 450000000, 1200, 2)
-get_native_sweep_status(run_id)
-get_native_sweep_results(run_id)
-```
-
-Native results include sampled coverage, receiver health, and bounded candidate
-frequency bins. Fixed-sweep candidates remain UNKNOWN; adaptive targets can
-carry provisional Rust-only inspection guesses and completion progress.
-These records use `.surf/observations.sqlite3` by default and never contain IQ.
-The older `start_survey` tools and `.surf/surf.sqlite3` frame-event store remain
-available, but they are not the recommended long-running scan path.
-
-## Safety Boundary
-
-SURF is designed for RF environment understanding, not surveillance.
-
-- Rust owns raw IQ in the normal runtime.
-- Explicitly bounded development probes may pass selected IQ to a pinned local
-  decoder through a private pipe.
-- Python receives structured RF events only.
-- MCP exposes structured events, summaries, clusters, and anomalies only.
-- LLMs never receive raw IQ.
-
-## Repository Layout
-
-```text
-crates/surf-rf/       Rust DSP event generator
-packages/surf_analysis/ Python event analysis and clustering
-packages/surf_mcp/      MCP server skeleton
-schemas/             JSON schemas for layer boundaries
-docs/                Architecture and operating notes
+```sh
+uv run --frozen pytest
+uv run --frozen ruff check packages tools/m2/prepare_decoder.py
+uv run --frozen mypy
+cargo test --locked --workspace --all-features --lib --bins --tests --examples
+cargo clippy --locked --workspace --all-features --all-targets -- -D warnings
+cargo bench --locked -p surf-rf --bench detector
 ```
