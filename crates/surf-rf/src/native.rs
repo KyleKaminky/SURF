@@ -376,6 +376,18 @@ impl NativeSource {
         lna: u8,
         vga: u8,
     ) -> Result<Self> {
+        Self::open_with_pool(path, frequency, rate, amp, lna, vga, POOL_BLOCKS)
+    }
+
+    pub(crate) fn open_with_pool(
+        path: Option<&Path>,
+        frequency: u64,
+        rate: u32,
+        amp: bool,
+        lna: u8,
+        vga: u8,
+        blocks: usize,
+    ) -> Result<Self> {
         let api = Api::load(path).context("loading HackRF receiver API")?;
         if IN_USE.swap(true, Ordering::AcqRel) {
             bail!("HackRF already owned by another receiver in this process");
@@ -383,7 +395,7 @@ impl NativeSource {
         let mut source = Self {
             api,
             device: ptr::null_mut(),
-            context: Box::new(ReceiveContext::new(POOL_BLOCKS)),
+            context: Box::new(ReceiveContext::new(blocks)),
             current: None,
             offset: 0,
             initialized: false,
@@ -547,6 +559,19 @@ fn check(status: c_int, operation: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn probe_pool_absorbs_a_short_backlog_and_still_accounts_for_overflow() {
+        let blocks = 2 * POOL_BLOCKS;
+        let ctx = ReceiveContext::new(blocks);
+        for _ in 0..blocks {
+            ctx.submit(&[0, 0]);
+        }
+        assert_eq!(ctx.dropped.load(Ordering::Relaxed), 0);
+        assert_eq!(ctx.high_water.load(Ordering::Relaxed), blocks);
+        ctx.submit(&[0, 0]);
+        assert_eq!(ctx.dropped.load(Ordering::Relaxed), 1);
+    }
 
     #[test]
     fn overflow_is_counted_and_buffer_is_reused() {

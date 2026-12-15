@@ -6,7 +6,13 @@ from html import escape
 from pathlib import Path
 from typing import Any
 
-from surf_analysis.activity import Visit, summarize_activity
+from surf_analysis.activity import (
+    FOCUS_HZ,
+    MAX_SHORTFALL_S,
+    Visit,
+    sample_time_shortfall,
+    summarize_activity,
+)
 from surf_analysis.observations import identifier
 
 from .reports import page, save_report
@@ -15,7 +21,8 @@ from .reports import page, save_report
 def probe_band(job: dict[str, Any]) -> tuple[int, int]:
     if job.get("mode") == "discovery":
         return job["start_freq_hz"], job["end_freq_hz"]
-    return job["frequency_hz"] - 30_000, job["frequency_hz"] + 30_000
+    radius = FOCUS_HZ if job.get("mode") == "focused" else 30_000
+    return job["frequency_hz"] - radius, job["frequency_hz"] + radius
 
 
 def _followup(job: dict[str, Any], tracks: list[dict[str, Any]]) -> dict[str, Any] | None:
@@ -29,6 +36,7 @@ def _followup(job: dict[str, Any], tracks: list[dict[str, Any]]) -> dict[str, An
         or health["invalid_transfers"]
         or health["dropped_samples"]
         or job.get("sample_discontinuities")
+        or sample_time_shortfall(job) > MAX_SHORTFALL_S
     ):
         return None
     visit = Visit(job["run_id"], job["started_at"], "discovery", job["status"], tracks=tracks)
@@ -64,7 +72,7 @@ def _timeline(job: dict[str, Any], tracks: list[dict[str, Any]]) -> str:
 
     parts = [
         '<div class="scroll"><svg viewBox="0 0 1060 315" role="img" '
-        'aria-label="Track frequency over time, with decoder triggers" '
+        'aria-label="Track frequency over time, with selected windows" '
         'fill="#a6b8cc" font-size="12">'
     ]
     for n in range(7):
@@ -138,7 +146,10 @@ def export_discovery(job: dict[str, Any], directory: Path) -> dict[str, Any]:
     if job["status"] != "completed" or (not sim and not summary):
         warnings.append("Partial evidence. Check terminal status and receiver health.")
     if (
-        job.get("retained_in_band", job.get("retained_within_30khz", 0)) > len(tracks)
+        job.get(
+            "retained_in_focus", job.get("retained_in_band", job.get("retained_within_30khz", 0))
+        )
+        > len(tracks)
         or job.get("omitted_observation_updates")
         or job.get("track_capacity_evictions")
         or job.get("omitted_regions")
@@ -152,11 +163,16 @@ def export_discovery(job: dict[str, Any], directory: Path) -> dict[str, Any]:
         or job.get("sample_discontinuities")
     ):
         warnings.append("Receiver losses or gaps can hide activity.")
+    elif job["status"] == "completed" and sample_time_shortfall(job) > MAX_SHORTFALL_S:
+        warnings.append(
+            f"Received {sample_time_shortfall(job):.3f} s less sample time than requested. "
+            "Timing is uncertain."
+        )
     body = ""
     if timeline := _timeline(job, tracks):
         body += f"""<section class="panel"><div class="bar"><h2>Burst timeline</h2>
 <div class="legend"><span style="color:var(--aqua)">● Track onset</span>
-<span style="color:var(--gold)">◎ Decoder trigger</span></div></div>{timeline}
+<span style="color:var(--gold)">◎ Window trigger</span></div></div>{timeline}
 <p>Lines span first to last detection. A track may contain gaps.
 One source can produce multiple tracks. Hover for relative peak power.</p></section>"""
     followup = _followup(job, tracks)
@@ -166,9 +182,14 @@ One source can produce multiple tracks. Hover for relative peak power.</p></sect
 A new waterfall here would cover a different time interval.</p></section>"""
     attempts = "".join(_window(w, i, job.get("frequency_hz")) for i, w in enumerate(windows, 1))
     result = job.get("decode_outcome", "unavailable")
+    explanation = (
+        "Observation only. The decoder was disabled."
+        if job.get("observe_only")
+        else "A decoder candidate needs independent confirmation. "
+        "A non-match leaves the RF evidence intact."
+    )
     body += f"""<section><h2>rtl_433 · {escape(result.replace("_", " "))}</h2>
-<p>Each attempt covers a half-second channel window.
-A decoder candidate needs independent confirmation. A non-match leaves the RF evidence intact.</p>
+<p>Each selected window covers half a second. {explanation}</p>
 <div class="plots" style="margin-top:14px">{attempts}</div></section>"""
     if tracks:
         rows = "".join(
@@ -199,7 +220,7 @@ A decoder candidate needs independent confirmation. A non-match leaves the RF ev
     metrics = {
         "Sample time": f"{samples / job['sample_rate_hz']:.3f} s" if samples else "—",
         "Tracks shown": str(len(tracks)),
-        "Decode windows": str(len(windows)),
+        "Selected windows": str(len(windows)),
         "Skipped triggers": str(job.get("skipped_triggers", "—")),
     }
     session = dict(job, source="simulated" if sim else "recorded_hackrf")

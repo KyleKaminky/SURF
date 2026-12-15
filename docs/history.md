@@ -53,6 +53,56 @@ track limits, or when a detection lies within 12.5 kHz across a bin boundary.
 Different sources can share a bucket. Intermittent visits can miss activity.
 No result establishes an emitter's identity, arrival, or departure.
 
+## Environmental memory
+
+Ask “Which signals near 433.959 MHz have repeated over the last week?
+Use saved data only.” The read-only call is
+`get_environment_memory(target_hz=433959000, lookback_hours=168)`.
+The default range is 433.05–434.79 MHz. Supply `start_freq_hz` and
+`end_freq_hz` for another range. Omit the target to rank up to eight groups.
+
+SURF rebuilds the answer from retained, fixed-tuning observations on each
+request. A fresh chat can use the same database. Hardware and simulation
+stay separate. A missing record after pruning supplies no evidence. A
+changed antenna, location or physical setup can affect these comparisons.
+
+- Groups use measured centers and a ±5 kHz tolerance. A requested target
+  is evaluated separately even if it falls outside the highest ranked groups.
+  Nearby signals can still overlap.
+- Only within-session onset gaps count. Overlaps and gaps up to 150 ms
+  merge. Sweeps, failed reception, host drops and sample discontinuities
+  cannot supply a period. Limited lists can support positive observations
+  while missing other bursts.
+- A proposed period needs at least three matching gaps and 75% agreement.
+  A gap may span one to four periods. At least half the matches must be
+  single periods. The error allowance is 1% of one period, bounded to
+  5–200 ms. Jitter is the median absolute deviation of the matching
+  per-cycle intervals. Frequency and regular timing alone cannot establish
+  a shared transmitter.
+- Timing support can span different receiver center frequencies with
+  matching recorded detector settings. The comparison of the latest
+  visit with an earlier visit requires the same tuning, settings and mode.
+  A one-sided result requires complete evidence and at least 75% as much
+  exposure in the shorter session as the longer one.
+
+For a new measurement, [test the pattern](investigations.md#follow-a-repeating-signal).
+
+### Prior focused attempts
+
+Each environmental group can include `focused_history` for healthy
+focused probes whose measured triggers fell in that neighborhood.
+The counts distinguish no message, candidate, worker failure with usable
+trigger metadata and observation-only windows. Earlier attempts can have
+no spectral measurements. The reported number of spectral windows is the
+denominator for the lag search. No decoder fields are copied into memory.
+
+A repeated envelope lag can become a hypothesis when at least three
+windows across two captures agree within ±128 µs of a measured bin,
+more than a third of the spectral windows support it and there is no
+equally strong distant alternative. SURF checks each winning correlation
+against both a 0.15 floor and twice its window's reference maximum.
+The next investigation can then test the prediction independently.
+
 ## Personal labels
 
 Call `save_signal_label(run_id, episode_id, label)` with a measured healthy

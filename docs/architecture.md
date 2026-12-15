@@ -62,6 +62,13 @@ An [investigation](investigations.md) holds one receiver lease from
 survey through follow-ups. Each child borrows the descriptor exclusively,
 flushes its own record and exits before the next capture starts. A separate
 SQLite file retains up to 256 bounded checkpoints, one per investigation.
+The [focused workflow](investigations.md#follow-a-repeating-signal) snapshots
+the retained frequency and timing evidence before listening. Each fixed
+pass returns trigger metadata and aggregate channel measurements after
+reception stops. The planner tests earlier predictions against fresh gaps
+before choosing another tuning or filter. Observation-only passes skip
+the private decoder process. The same ownership, cancellation and storage
+limits apply to both workflows.
 The HTML renderer retrieves validated waterfall aggregates directly from
 the observation store. Plot arrays stay out of the MCP result.
 

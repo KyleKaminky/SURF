@@ -114,6 +114,45 @@ def check_controls(runner: Path, decoder: Path) -> None:
         or report["windows"][1]["decoder"]["outcome"] != "no_message"
     ):
         raise ValueError("Decoder failed the discovery offline control.")
+    focus = [
+        runner,
+        "--decoder",
+        decoder,
+        "--builtin-decoders",
+        "--focused",
+        "--focused-fixture",
+        "--target-freq-hz",
+        "433920000",
+        "--center-freq-hz",
+        "434920000",
+        "--burst-threshold-db",
+        "12",
+        "--duration-seconds",
+        "2",
+        "--check-lag-us",
+        "16384",
+    ]
+    for observe_only in (False, True):
+        payload = subprocess.check_output(
+            [*focus, *(["--observe-only"] if observe_only else [])], timeout=15
+        )
+        report = json.loads(payload.splitlines()[-1])
+        if (
+            report["source"] != "simulated"
+            or report["status"] != "completed"
+            or report["trigger_tolerance_hz"] != 5000
+            or len(report["windows"]) != 2
+            or any(
+                w["channel_bandwidth_hz"] != 16_000
+                or w["burst_structure"]["lag_test"]["lag_us"] != 16_384
+                or w["burst_envelope"]["pulse_count"] != 60
+                or w["decoder"]["outcome"]
+                != ("not_requested" if observe_only else "decoded_candidate")
+                or w["decoder"]["records"] != ([] if observe_only else [expected])
+                for w in report["windows"]
+            )
+        ):
+            raise ValueError("Decoder failed the focused offline control.")
 
 
 def main() -> None:
@@ -148,7 +187,7 @@ def main() -> None:
             (stage / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
             for name in (runner.name, decoder.name, "manifest.json"):
                 (stage / name).replace(BUNDLE / name)
-    print(f"Prepared {BUNDLE}. Offline sensor, checksum and discovery controls passed.")
+    print(f"Prepared {BUNDLE}. Offline sensor, checksum, discovery and focus controls passed.")
 
 
 if __name__ == "__main__":

@@ -88,6 +88,7 @@ frequency intermittently, and the receiver can run one job at a time.
 | Inspect a [wide](docs/wide-inspection.md) or [narrow](docs/signal-inspection.md) channel | A live waterfall or a provisional modulation estimate with diagnostic plots |
 | [Decode public broadcasts](docs/broadcast.md) | FM RDS, ADS-B, AIS and APRS results with timing and receiver health |
 | [Compare surveys](docs/history.md) and [find recurring signals](docs/history.md#activity-over-time) | Comparable listening time, heatmaps, observed intervals and personal labels |
+| [Investigate a repeating burst](docs/investigations.md#follow-a-repeating-signal) | A prediction from earlier sessions, fresh timing tests, a receiver tuning check and optional decoding |
 | [Watch a frequency](docs/observation-service.md#background-watches) for [new activity](docs/change-watch.md) | A match in chat or an explicitly requested background desktop alert |
 | [Study a remote you own](docs/guided-reverse-engineering.md) | Pulse timing, repeated patterns and a guided blind test |
 
@@ -111,11 +112,19 @@ Expect **21.5 °C** and **42% humidity** from the valid fixture and no message
 from the damaged one. [Live discovery](docs/m2-survey-decode.md) requires a
 fresh listen. A frequency match alone cannot identify a device.
 
+> Check my HackRF. Pick the most regular burst in the 433 MHz sensor band
+> from memory. Investigate it for up to three minutes, try decoding it and
+> show which predictions held up.
+
+Give a frequency such as **433.959 MHz** to follow a particular signal.
+[Environmental memory](docs/history.md#environmental-memory) also works
+without a radio connected. It uses retained measurements on this machine.
+
 ## What stays on your machine
 
 Rust handles raw samples. The chat client receives structured measurements
 and decoder results. No MCP tool exports raw IQ. The [optional decoder](docs/decisions/0001-local-decoder-iq-evaluation.md)
-processes up to three half-second windows through a private local pipe.
+processes up to three half-second windows per capture through a private local pipe.
 
 SURF stores observations in `.surf/observations.sqlite3` for up to seven days
 within [size and row limits](docs/observation-service.md#memory-and-disk-bounds).

@@ -9,6 +9,7 @@ from html import escape
 from typing import Any, Literal
 
 from surf_analysis.activity import GROUP_HZ, Record, Visit, collect_visits, summarize_activity
+from surf_analysis.environment import environment_memory
 from surf_analysis.observation_store import ObservationRepository
 from surf_analysis.observations import integer, number
 
@@ -276,6 +277,33 @@ fill="#bccce1" font-size="13"><text x="80" y="38" text-anchor="end">{high:g}</te
 def register_radio_history(
     register: Callable[..., Any], repo: ObservationRepository, probe: DecodeProbe
 ) -> None:
+    @register
+    def get_environment_memory(
+        start_freq_hz: int = 433_050_000,
+        end_freq_hz: int = 434_790_000,
+        target_hz: int | None = None,
+        lookback_hours: float = 168,
+        source: ReceiverSource = "hackrf-native",
+        limit: int = 5,
+    ) -> Record:
+        """Read retained RF patterns without tuning. Returns up to eight measured groups.
+
+        Use target_hz for a specific ±5 kHz neighborhood within the requested band.
+        Compare sessions, timing support, missed intervals and usable exposure.
+        No device identity implied. To test a pattern on new samples use
+        start_signal_investigation only when the user asks for new reception.
+        """
+        return environment_memory(
+            repo,
+            probe.recent(),
+            source,
+            start_freq_hz,
+            end_freq_hz,
+            target_hz=target_hz,
+            lookback_hours=lookback_hours,
+            limit=limit,
+        )
+
     @register
     def get_signal_history(
         start_freq_hz: int,

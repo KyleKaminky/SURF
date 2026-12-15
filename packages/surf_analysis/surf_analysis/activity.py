@@ -12,6 +12,8 @@ from .observation_store import ObservationRepository
 from .sweep import DC_GUARD_HZ, EDGE_GUARD_HZ, dwell_coverage_bands
 
 GROUP_HZ = 25_000
+FOCUS_HZ = 5_000
+MAX_SHORTFALL_S = 0.2
 Record = dict[str, Any]
 
 
@@ -25,13 +27,62 @@ class Visit:
     coverage: list[tuple[int, int, float]] = field(default_factory=list)
     tracks: list[Record] = field(default_factory=list)
     limited: bool = False
+    settings: Record = field(default_factory=dict)
+    exclusion_reason: str | None = None
 
     def seconds_at(self, frequency: int) -> float:
         return sum(s for lo, hi, s in self.coverage if lo <= frequency <= hi)
 
 
-def _clean(health: Record | None) -> bool:
-    return bool(health and not health["dropped_samples"] and not health["invalid_transfers"])
+def sample_time_shortfall(job: Record) -> float:
+    """Compare requested RX time with samples received before host queueing.
+
+    The wall-clock capture duration includes cleanup. A deficit here suggests
+    uncertain timing, without identifying which part of the chain caused it.
+    """
+    requested = job.get("duration_seconds")
+    received = (job.get("final_receiver_health") or {}).get("received_samples")
+    rate = job.get("sample_rate_hz")
+    if job.get("source") != "hackrf-native" or not requested or received is None or not rate:
+        return 0.0
+    shortfall: float = requested - received / rate
+    return max(0.0, round(shortfall, 9))
+
+
+def _fixed_exclusion(visit: Visit, summary: Record | None, hardware: bool) -> str | None:
+    if visit.status != "completed" and not (
+        visit.kind == "monitor" and visit.status == "cancelled"
+    ):
+        return visit.status
+    if not summary:
+        return "missing_summary"
+    if not summary.get("processed_samples") or summary.get("sample_flow_verified") is False:
+        return "no_sample_flow"
+    if summary.get("sample_discontinuities"):
+        return "sample_discontinuities"
+    if summary.get("output_incomplete"):
+        return "output_incomplete"
+    if hardware:
+        health = summary.get("receiver" if visit.kind == "monitor" else "final_receiver_health")
+        for counter in ("dropped_samples", "invalid_transfers"):
+            if not health or counter not in health:
+                return "missing_receiver_health"
+            if health[counter] != 0:
+                return counter
+        if visit.kind != "monitor" and sample_time_shortfall(summary) > MAX_SHORTFALL_S:
+            return "sample_time_shortfall"
+    return None
+
+
+def burst_onsets(tracks: list[Record]) -> list[float]:
+    """Merge overlapping peaks and gaps up to 150 ms within one fixed visit."""
+    starts: list[float] = []
+    end = float("-inf")
+    for first, last in sorted((t["first_seen"], t["last_seen"]) for t in tracks):
+        if first > end + 0.15:
+            starts.append(first)
+        end = max(end, last)
+    return starts
 
 
 def collect_visits(
@@ -57,7 +108,7 @@ def collect_visits(
         for row in sessions:
             settings = json.loads(row["settings"])
             run = row["run_id"]
-            visit = Visit(run, row["started_at"], "monitor", row["status"])
+            visit = Visit(run, row["started_at"], "monitor", row["status"], settings=settings)
             rate = settings["sample_rate_hz"]
             summary = json.loads(row["summary"]) if row["summary"] else None
             if "sweep_start_hz" in settings:
@@ -104,14 +155,8 @@ def collect_visits(
                 ]
                 if not any(a <= hi and b >= lo for a, b in bands):
                     continue
-                if (
-                    not summary
-                    or not summary["processed_samples"]
-                    or summary["sample_discontinuities"]
-                    or summary["output_incomplete"]
-                    or (hardware and not _clean(summary["receiver"]))
-                    or visit.status not in ("completed", "cancelled")
-                ):
+                visit.exclusion_reason = _fixed_exclusion(visit, summary, hardware)
+                if visit.exclusion_reason or summary is None:
                     visit.limited = True
                 else:
                     visit.coverage = [(a, b, summary["processed_samples"] / rate) for a, b in bands]
@@ -138,26 +183,41 @@ def collect_visits(
             continue
         if job.get("mode") == "discovery":
             a, b, kind = job["start_freq_hz"], job["end_freq_hz"], "discovery"
+            count_key = "retained_in_band"
+        elif job.get("mode") == "focused":
+            a, b, kind = job["frequency_hz"] - FOCUS_HZ, job["frequency_hz"] + FOCUS_HZ, "focused"
+            count_key = "retained_in_focus"
         else:
             a, b, kind = job["frequency_hz"] - 30_000, job["frequency_hz"] + 30_000, "probe"
+            count_key = "retained_within_30khz"
         if b < lo or a > hi:
             continue
         if not hardware and not job.get("processed_samples"):
             continue  # The single-window offline sensor bypasses RF detection.
         visit = Visit(job["run_id"], job["started_at"], kind, job["status"])
-        if (
-            job["status"] == "completed"
-            and job.get("processed_samples")
-            and not job.get("sample_discontinuities")
-            and (not hardware or _clean(job.get("final_receiver_health")))
-        ):
+        visit.settings = {
+            k: job[k]
+            for k in (
+                "sample_rate_hz",
+                "center_freq_hz",
+                "burst_threshold_db",
+                "lna_gain_db",
+                "vga_gain_db",
+            )
+            if k in job
+        }
+        tracks = job.get("target_observations", [])
+        visit.exclusion_reason = _fixed_exclusion(visit, job, hardware)
+        if not visit.exclusion_reason:
             visit.coverage = [(a, b, job["processed_samples"] / job["sample_rate_hz"])]
-            visit.tracks = [
-                t for t in job.get("target_observations", []) if lo <= t["frequency_hz"] <= hi
-            ]
+            visit.tracks = [t for t in tracks if max(a, lo) <= t["frequency_hz"] <= min(b, hi)]
+        # observations_truncated also counts omitted out-of-band neighbors.
+        missing = (
+            job[count_key] > len(tracks) if count_key in job else job.get("observations_truncated")
+        )
         visit.limited = bool(
             not visit.coverage
-            or job.get("observations_truncated")
+            or missing
             or job.get("omitted_regions")
             or job.get("track_capacity_evictions")
             or job.get("omitted_observation_updates")
@@ -174,20 +234,14 @@ def summarize_activity(visits: list[Visit], limit: int) -> tuple[Record, list[Re
     findings = []
     for records in groups.values():
         best_visit, peak = max(records, key=lambda item: item[1]["peak_power_dbfs"])
-        occurrences: dict[str, list[tuple[float, float]]] = defaultdict(list)
+        occurrences: dict[str, list[Record]] = defaultdict(list)
         for v, track in records:
             times = occurrences[v.run_id]
             if v.kind != "sweep":
-                times.append((track["first_seen"], track["last_seen"]))
+                times.append(track)
         intervals: list[float] = []
         for times in occurrences.values():
-            # Merge overlapping peaks/sidebands within a single burst. Never bridge runs.
-            starts: list[float] = []
-            end = float("-inf")
-            for first, last in sorted(times):
-                if first > end + 0.15:
-                    starts.append(first)
-                end = max(end, last)
+            starts = burst_onsets(times)
             intervals.extend(b - a for a, b in zip(starts, starts[1:], strict=False))
         findings.append(
             dict(

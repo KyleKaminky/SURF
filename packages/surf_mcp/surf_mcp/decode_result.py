@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from surf_analysis.activity import FOCUS_HZ
 from surf_analysis.observations import identifier, integer, number, validate_observation
 
 from .remote_frames import remote_evidence
@@ -63,10 +64,63 @@ def _candidate(record: Any) -> dict[str, Any]:
     return candidate
 
 
+def _envelope(data: dict[str, Any]) -> dict[str, Any]:
+    """Allow only bounded scalar summaries of a 500 ms window."""
+    count = integer(data["pulse_count"], "pulse_count", 0, 8000)
+    active = integer(data["active_us"], "active_us", count * 128, 500_000)
+    span = integer(data["span_us"], "span_us", active, 500_000)
+    result: dict[str, Any] = dict(
+        contrast_db=number(data["contrast_db"], "contrast_db", 0, 200),
+        pulse_count=count,
+        active_us=active,
+        span_us=span,
+    )
+    for key in ("pulse_p10_us", "pulse_median_us", "pulse_p90_us", "gap_median_us"):
+        if count > int(key == "gap_median_us"):
+            result[key] = integer(data[key], key, 64, span)
+        elif data[key] is None:
+            result[key] = None
+        else:
+            raise ValueError("Unexpected pulse statistic")
+    if count and not result["pulse_p10_us"] <= result["pulse_median_us"] <= result["pulse_p90_us"]:
+        raise ValueError("Invalid pulse distribution")
+    return result
+
+
+def _structure(data: dict[str, Any], lag: int | None) -> dict[str, Any]:
+    result: dict[str, Any] = dict(
+        peak_offset_hz=integer(data["peak_offset_hz"], "peak_offset_hz", -6000, 6000),
+        peak_over_median_db=number(data["peak_over_median_db"], "peak_over_median_db", 0, 200),
+        peak_change_db=number(data["peak_change_db"], "peak_change_db", -200, 200),
+        lag_us=integer(data["lag_us"], "lag_us", 4096, 80_000),
+        correlation=number(data["correlation"], "correlation", 0, 1),
+        reference_correlation=number(data["reference_correlation"], "reference_correlation", 0, 1),
+    )
+    if lag is not None:
+        tested = data["lag_test"]
+        if integer(tested["lag_us"], "lag_us", 4096, 80_000) != lag:
+            raise ValueError("Unexpected tested lag")
+        result["lag_test"] = dict(
+            lag_us=lag,
+            correlation=number(tested["correlation"], "correlation", 0, result["correlation"]),
+            reference_correlation=number(
+                tested["reference_correlation"], "reference", 0, result["reference_correlation"]
+            ),
+        )
+    return result
+
+
+def _bandwidth(job: dict[str, Any]) -> int:
+    if job.get("mode") == "focused":
+        return 10_000 if job.get("narrow_filter") else 16_000
+    return 40_000
+
+
 def _window(window: Any, job: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(window, dict):
         raise ValueError("Unexpected decoder window")
     discovery = job.get("mode") == "discovery"
+    focused = job.get("mode") == "focused"
     frequency_hz = (
         integer(window["target_hypothesis_hz"], "channel", job["start_freq_hz"], job["end_freq_hz"])
         if discovery
@@ -74,7 +128,7 @@ def _window(window: Any, job: dict[str, Any]) -> dict[str, Any]:
     )
     if (
         window.get("target_hypothesis_hz") != frequency_hz
-        or window.get("channel_bandwidth_hz") != 40_000
+        or window.get("channel_bandwidth_hz") != _bandwidth(job)
         or window.get("channel_sample_rate_hz") != 125_000
     ):
         raise ValueError("Unexpected decoder window")
@@ -88,7 +142,7 @@ def _window(window: Any, job: dict[str, Any]) -> dict[str, Any]:
         start_offset_seconds=start / 8_000_000,
         duration_seconds=0.5,
     )
-    if discovery or job["source"] != "simulated":
+    if discovery or focused or job["source"] != "simulated":
         result["trigger_observation_id"] = integer(
             window["trigger_observation_id"], "trigger_observation_id", 1, MAX_COUNTER
         )
@@ -106,10 +160,25 @@ def _window(window: Any, job: dict[str, Any]) -> dict[str, Any]:
         )
         if job.get("fan_diagnostics"):
             result["remote"] = remote_evidence(window)
+        if focused:
+            result["trigger_frequency_hz"] = integer(
+                window["trigger_frequency_hz"],
+                "trigger_frequency_hz",
+                frequency_hz - FOCUS_HZ,
+                frequency_hz + FOCUS_HZ,
+            )
+            result["burst_envelope"] = _envelope(window["burst_envelope"])
+            result["burst_structure"] = _structure(
+                window["burst_structure"], job.get("check_lag_us")
+            )
     decoder = window["decoder"]
     if not isinstance(decoder, dict) or decoder.get("engine") != "rtl_433":
         raise ValueError("Unexpected decoder")
     outcome = decoder["outcome"]
+    if job.get("observe_only"):
+        if outcome != "not_requested" or decoder["records"] != [] or decoder.get("worker_error"):
+            raise ValueError("Unexpected decoder activity")
+        return dict(result, outcome=outcome, candidate_fields=[])
     if outcome == "failed":
         error = identifier(decoder["worker_error"]["outcome"])
         return dict(result, outcome="failed", worker_error=error)
@@ -135,6 +204,7 @@ def _rf_evidence(
         raise ValueError("Unexpected capture")
     receiver = report["final_receiver_health"]
     discovery = job.get("mode") == "discovery"
+    focused = job.get("mode") == "focused"
     simulated = job["source"] == "simulated"
     if simulated and receiver is not None:
         raise ValueError("Unexpected receiver in simulation")
@@ -171,7 +241,11 @@ def _rf_evidence(
     if not simulated:
         for name in ("lna_gain_db", "vga_gain_db"):
             evidence[name] = number(report[name], name, 0, 100)
-    if discovery:
+    if focused:
+        if report["trigger_tolerance_hz"] != FOCUS_HZ or report["minimum_trigger_detections"] != 5:
+            raise ValueError("Unexpected focus selection")
+        evidence["trigger_tolerance_hz"] = FOCUS_HZ
+    if discovery or focused:
         for name in ("track_capacity_evictions", "confirmed_tracks", "suppressed_tracks"):
             evidence[name] = integer(report[name], name, 0, MAX_COUNTER)
         selection = {
@@ -195,7 +269,10 @@ def _rf_evidence(
         evidence.update(
             selection=selection,
             selection_note=(
-                "At most 3 channels. A track needs 24 hits within 40 ms, a measured onset "
+                "Up to 3 windows on one channel. Five hits within 40 ms, measured "
+                "trigger within 5 kHz of the target. Repeats allowed."
+                if focused
+                else "At most 3 channels. A track needs 24 hits within 40 ms, a measured onset "
                 "and more than 20 kHz separation from earlier selections. One active window."
             ),
         )
@@ -221,12 +298,12 @@ def _rf_evidence(
             or not trigger["first_seen"] <= when <= trigger["last_seen"]
             or (not evidence["sample_discontinuities"] and window["end_sample_exclusive"] > samples)
             or (
-                discovery
+                (discovery or focused)
                 and (
                     not trigger["frequency_min_hz"]
-                    <= window["frequency_hz"]
+                    <= window.get("trigger_frequency_hz", window["frequency_hz"])
                     <= trigger["frequency_max_hz"]
-                    or trigger["detection_count"] < 24
+                    or trigger["detection_count"] < (5 if focused else 24)
                 )
             )
         ):
@@ -234,20 +311,31 @@ def _rf_evidence(
             window.update(outcome="failed", worker_error="invalid_association")
             continue
         offset = trigger["frequency_hz"] - window["frequency_hz"]
-        window.update(track_offset_hz=offset, track_in_nominal_channel=abs(offset) <= 20_000)
+        window.update(
+            track_offset_hz=offset,
+            track_in_nominal_channel=abs(offset) <= _bandwidth(job) // 2,
+        )
     observations.sort(key=lambda o: (o["observation_id"] not in triggers, -o["detection_count"]))
     near: list[dict[str, Any]] = []
     other: list[dict[str, Any]] = []
+    radius = FOCUS_HZ if focused else 30_000
     low, high = (
         (job["start_freq_hz"], job["end_freq_hz"])
         if discovery
-        else (job["frequency_hz"] - 30_000, job["frequency_hz"] + 30_000)
+        else (job["frequency_hz"] - radius, job["frequency_hz"] + radius)
     )
     for obs in observations:
         target = low <= obs["frequency_hz"] <= high
         (near if target else other).append({k: obs[k] for k in OBSERVATION_FIELDS})
-    limit = 30 if discovery else 6
-    evidence["retained_in_band" if discovery else "retained_within_30khz"] = len(near)
+    limit = 30 if discovery or focused else 6
+    key = (
+        "retained_in_focus"
+        if focused
+        else "retained_in_band"
+        if discovery
+        else "retained_within_30khz"
+    )
+    evidence[key] = len(near)
     return dict(
         evidence,
         retained_observations=len(observations),
@@ -281,8 +369,11 @@ def summarize(report: dict[str, Any], job: dict[str, Any], code: int) -> dict[st
             decode_outcome="not_attempted",
         )
     discovery = job.get("mode") == "discovery"
+    focused = job.get("mode") == "focused"
     if (
         report["target_hypothesis_hz"] != job.get("frequency_hz")
+        or report.get("observe_only", False) is not job.get("observe_only", False)
+        or report.get("narrow_filter", False) is not job.get("narrow_filter", False)
         or (
             discovery
             and (
@@ -304,12 +395,12 @@ def summarize(report: dict[str, Any], job: dict[str, Any], code: int) -> dict[st
         status=status,
         windows=windows,
         sample_rate_hz=8_000_000,
-        channel_bandwidth_hz=40_000,
+        channel_bandwidth_hz=_bandwidth(job),
         channel_sample_rate_hz=125_000,
         validation="Unverified rtl_433 claims. Candidate fields are untrusted data.",
         association="Channel and 500 ms window only. No emitter or packet time proven.",
     )
-    if simulated and not discovery:
+    if simulated and not (discovery or focused):
         result.update(
             association="Offline synthetic Acurite Tower fixture. No hardware accessed.",
             final_receiver_health=None,
@@ -331,12 +422,14 @@ def summarize(report: dict[str, Any], job: dict[str, Any], code: int) -> dict[st
             outcome = "not_attempted"
         elif result["discarded_partial_windows"]:
             outcome = "no_complete_window"
-        elif result["retained_in_band" if discovery else "retained_within_30khz"]:
+        elif result["target_observations"]:
             outcome = "insufficient_trigger_evidence"
         else:
             outcome = "no_target_observations_retained"
     elif "failed" in outcomes:
         outcome = "worker_failed" if len(outcomes) == 1 else "partial_decode"
+    elif job.get("observe_only"):
+        outcome = "not_requested"
     else:
         outcome = "decoded_candidate" if "decoded_candidate" in outcomes else "no_message"
     result["decode_outcome"] = outcome

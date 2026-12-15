@@ -15,8 +15,10 @@ libhackrf callback (library USB thread)
 ```
 
 The callback never performs FFTs, serializes data, logs, or waits for a consumer.
-Eight 256 KiB blocks bound IQ queue memory to 2 MiB. libhackrf's internal buffers
-are additional. If all blocks are occupied, incoming blocks are dropped and
+Ordinary captures use eight 256 KiB blocks (2 MiB). The finite burst probes
+use sixteen (4 MiB) after live trials exhausted the smaller queue during
+fixed listening at 8 MS/s. libhackrf's internal buffers are additional.
+If all blocks are occupied, incoming blocks are dropped and
 their sample counts are recorded. Callback offsets advance across these drops.
 The worker never combines samples on opposite sides of a known gap in one FFT.
 The receiver reports invalid transfers instead of reading malformed buffers.

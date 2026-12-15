@@ -41,6 +41,18 @@ fixed-band discovery when decoding is requested. Keep its findings distinct.
 For a saved investigation use `get_investigation` by ID or omit the ID for
 the latest. Verify the source before describing it.
 
+## Repeating bursts
+
+For saved timing evidence use `get_environment_memory` with a range and
+optional `target_hz`. A ±5 kHz group can still mix nearby activity.
+For a requested fresh investigation, check receiver readiness and use
+`start_signal_investigation(frequency_hz=..., duration_seconds=180)` if
+available. Omit the frequency for automatic 433.05–434.79 MHz selection.
+Set `decode=true` only when requested. Poll `get_investigation` with the
+same ID. Link the focused report and compare its predicted gaps with fresh
+onsets. Report any excluded timing, tuning changes and decoder outcomes.
+Keep spectral peaks, envelope measurements and device identity separate.
+
 ## Live and decoded plots
 
 For a live waterfall use `start_wide_inspection(live=true, ...)`. Link

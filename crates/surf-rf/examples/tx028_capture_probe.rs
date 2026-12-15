@@ -1,11 +1,15 @@
 // One explicitly coordinated receive-only probe, with optional local fixtures.
 // Only Rust handles sample files and the private decoder pipe. Playback is offline.
 // Reuse the accepted receiver modules without changing its binary or CLI.
+#[path = "support/burst_structure.rs"]
+mod burst_structure;
 #[allow(dead_code)]
 #[path = "../src/control.rs"]
 mod control;
 #[path = "support/discovery.rs"]
 mod discovery;
+#[path = "support/envelope.rs"]
+mod envelope;
 #[cfg(test)]
 #[allow(dead_code)]
 #[path = "tx028_iq_evaluation.rs"]
@@ -53,6 +57,9 @@ use windows::{Windows, RATE};
 const CENTER: u64 = 304_500_000;
 const TARGET: u64 = 303_980_000;
 const FFT: usize = 2048;
+// The 12 dB burst probe can stall for more than eight USB transfers under
+// load. Reserve 4 MiB for that process only, still dropping on overflow.
+const PROBE_BLOCKS: usize = 16;
 const TRACK_TOLERANCE_HZ: u64 = 7_813;
 const BUILTIN_MIN_TRIGGER_DETECTIONS: u64 = 24;
 
@@ -144,6 +151,21 @@ struct Args {
     discovery_end_hz: Option<u64>,
     #[arg(long, requires = "discovery_start_hz", conflicts_with_all = ["lease_fd", "hackrf_library"])]
     discovery_fixture: bool,
+    /// Capture repeated onsets within 5 kHz of a prior measurement.
+    #[arg(long, requires_all = ["builtin_decoders", "center_freq_hz", "target_freq_hz"],
+        conflicts_with_all = ["fan_diagnostics", "sensor_fixture", "discovery_start_hz"])]
+    focused: bool,
+    /// Reduce the nominal passband to 10 kHz for weak, centered bursts.
+    #[arg(long, requires = "focused")]
+    narrow_filter: bool,
+    /// Test a retained envelope lag, alongside the independent peak search.
+    #[arg(long, requires = "focused")]
+    check_lag_us: Option<usize>,
+    #[arg(long, requires = "focused", conflicts_with_all = ["lease_fd", "hackrf_library"])]
+    focused_fixture: bool,
+    /// Analyze the channel in memory without starting a decoder worker.
+    #[arg(long, requires = "builtin_decoders")]
+    observe_only: bool,
     #[arg(long, requires = "builtin_decoders", conflicts_with = "sensor_fixture")]
     fan_diagnostics: bool,
     /// Fixed offline weather sensor control, with no receiver or fixture file.
@@ -209,8 +231,15 @@ fn sensor_window(kind: SensorFixture) -> windows::Window {
 
 fn sensor_fixture(kind: SensorFixture, decoder: &Path, cancelled: &AtomicBool) -> Value {
     let window = sensor_window(kind);
-    let mut decoded =
-        decode_builtin_window(decoder, &window, 434_420_000, 433_920_000, false, cancelled);
+    let mut decoded = decode_builtin_window(
+        decoder,
+        &window,
+        434_420_000,
+        433_920_000,
+        Analysis::Standard,
+        false,
+        cancelled,
+    );
     decoded["trigger_observation_id"] = Value::Null;
     decoded["association"] = json!("synthetic_window_only");
     json!({
@@ -234,17 +263,37 @@ fn decode_window(decoder: &Path, window: &windows::Window, cancelled: &AtomicBoo
     })
 }
 
-// Reduce a selected full-band window to one 40 kHz channel before a built-in
+enum Analysis {
+    Standard,
+    Fan,
+    Focused {
+        trigger_frequency_hz: u64,
+        narrow_filter: bool,
+        check_lag_us: Option<usize>,
+    },
+}
+
+// Reduce a selected full-band window to one channel before a built-in
 // decoder sees it. The fixed gain is digital and cannot improve physical SNR.
 fn decode_builtin_window(
     decoder: &Path,
     window: &windows::Window,
     center: u64,
     target: u64,
-    fan_diagnostics: bool,
+    analysis: Analysis,
+    observe_only: bool,
     cancelled: &AtomicBool,
 ) -> Value {
-    let mut inspector = SignalInspector::new(RATE, center, target, 40_000);
+    // The normal 40 kHz passband can also include a 17 kHz-offset neighbor.
+    let bandwidth = match analysis {
+        Analysis::Focused {
+            narrow_filter: true,
+            ..
+        } => 10_000,
+        Analysis::Focused { .. } => 16_000,
+        _ => 40_000,
+    };
+    let mut inspector = SignalInspector::new(RATE, center, target, bandwidth);
     let mut samples = Vec::with_capacity(2048);
     let mut channel = Vec::with_capacity(125_000 / 2);
     for (block, bytes) in window.iq.chunks(4096).enumerate() {
@@ -270,15 +319,7 @@ fn decode_builtin_window(
     } else {
         1.0
     };
-    let mut iq = Vec::with_capacity(channel.len() * 2);
-    for sample in channel {
-        iq.extend(
-            [sample.re, sample.im]
-                .map(|x| (x * gain * 128.0).round().clamp(-128.0, 127.0) as i8 as u8),
-        );
-    }
     let inspection = inspector.finish();
-    let decoded = decode_iq_builtin(decoder, &iq, 125_000, cancelled);
     let mut result = json!({
         "first_sample":window.first_sample,
         "end_sample_exclusive":window.first_sample + window.iq.len() as u64 / 2,
@@ -286,17 +327,38 @@ fn decode_builtin_window(
         "trigger_sample":window.trigger_sample,
         "association":"same_capture_filtered_channel_window_not_confirmed_emitter",
         "target_hypothesis_hz":target,
-        "channel_bandwidth_hz":40_000,
+        "channel_bandwidth_hz":bandwidth,
         "channel_sample_rate_hz":125_000,
-        "channel_samples":iq.len()/2,
-        "digital_amplitude_gain":gain,
+        "channel_samples":channel.len(),
         "inspection":{"modulation_guess":inspection.modulation_guess,
             "decision_reason":inspection.decision_reason,
             "amplitude_contrast":inspection.amplitude_contrast},
-        "decoder":decoded,
         "full_band_levels":window.input_levels(),
     });
-    if fan_diagnostics {
+    if let Analysis::Focused {
+        trigger_frequency_hz,
+        check_lag_us,
+        ..
+    } = analysis
+    {
+        result["trigger_frequency_hz"] = json!(trigger_frequency_hz);
+        result["burst_envelope"] = envelope::summarize(&channel);
+        result["burst_structure"] = burst_structure::summarize(&channel, bandwidth, check_lag_us);
+    }
+    if observe_only {
+        result["decoder"] = json!({"engine":"rtl_433", "outcome":"not_requested", "records":[]});
+        return result;
+    }
+    let mut iq = Vec::with_capacity(channel.len() * 2);
+    for sample in channel {
+        iq.extend(
+            [sample.re, sample.im]
+                .map(|x| (x * gain * 128.0).round().clamp(-128.0, 127.0) as i8 as u8),
+        );
+    }
+    result["digital_amplitude_gain"] = json!(gain);
+    result["decoder"] = json!(decode_iq_builtin(decoder, &iq, 125_000, cancelled));
+    if matches!(analysis, Analysis::Fan) {
         result["pulse_analysis"] = json!(surf_rf::tx028_decoder::diagnose_channel_iq(
             decoder, &iq, cancelled
         ));
@@ -360,6 +422,17 @@ fn main() -> Result<()> {
     let target = args.target_freq_hz.unwrap_or(TARGET);
     let threshold = args.burst_threshold_db.unwrap_or(18.0);
     let discovery_band = args.discovery_start_hz.zip(args.discovery_end_hz);
+    let simulated = args.discovery_fixture || args.focused_fixture;
+    if let Some(lag) = args.check_lag_us {
+        ensure!(
+            (4096..=80_000).contains(&lag) && lag % 64 == 0,
+            "invalid envelope lag"
+        );
+    }
+    ensure!(
+        !args.observe_only || args.focused || discovery_band.is_some(),
+        "observation only requires focused or discovery selection"
+    );
     if let Some(band) = discovery_band {
         discovery::Selection::validate(band, center)?;
         ensure!(
@@ -377,6 +450,19 @@ fn main() -> Result<()> {
         ensure!(
             target.abs_diff(center) >= 100_000 && target.abs_diff(center) <= 3_000_000,
             "target must be inside usable band and away from DC"
+        );
+        ensure!(
+            !args.focused
+                || ((1_020_000..=5_999_980_000).contains(&target)
+                    && (1_000_000..=6_000_000_000).contains(&center)),
+            "focused channel outside usable range"
+        );
+        ensure!(
+            !args.focused_fixture
+                || (target == 433_920_000
+                    && center == discovery::FIXTURE_CENTER
+                    && args.duration_seconds == 2.0),
+            "unexpected simulation settings"
         );
         ensure!(
             !args.fan_diagnostics
@@ -414,7 +500,7 @@ fn main() -> Result<()> {
         args.duration_seconds.is_finite() && range.contains(&args.duration_seconds),
         "capture duration outside bounded range"
     );
-    let _lease = if args.discovery_fixture {
+    let _lease = if simulated {
         None
     } else {
         Some(acquire_lease(args.lease_fd)?)
@@ -434,16 +520,17 @@ fn main() -> Result<()> {
         min_detections: 3,
         strong_peak_snr_db: 30.0,
     });
-    let mut receiver: Box<dyn IqSource> = if args.discovery_fixture {
+    let mut receiver: Box<dyn IqSource> = if simulated {
         Box::new(discovery::Fixture::new())
     } else {
-        match native::NativeSource::open(
+        match native::NativeSource::open_with_pool(
             args.hackrf_library.as_deref(),
             center,
             RATE,
             false,
             16,
             20,
+            PROBE_BLOCKS,
         ) {
             Ok(receiver) => Box::new(receiver),
             Err(_) => {
@@ -477,8 +564,14 @@ fn main() -> Result<()> {
     let mut omitted_observations = 0_u64;
     let mut omitted_regions = 0_u64;
     let mut windows = Windows::default();
-    let mut selection = discovery::Selection::default();
-    let priority_band = discovery_band.or_else(|| {
+    let mut selection = discovery::Selection::new(args.focused);
+    let selection_band = discovery_band.or_else(|| {
+        args.focused.then(|| {
+            let tolerance = discovery::FOCUS_TOLERANCE_HZ;
+            (target - tolerance, target + tolerance)
+        })
+    });
+    let priority_band = selection_band.or_else(|| {
         args.builtin_decoders
             .then_some((target.saturating_sub(30_000), target.saturating_add(30_000)))
     });
@@ -487,12 +580,11 @@ fn main() -> Result<()> {
     let mut processed_samples = 0_u64;
     let mut failure = None;
     // Match the accepted receiver: setup time must not consume the RX budget.
-    let mut control =
-        CaptureControl::new(Some(Duration::from_secs_f64(if args.discovery_fixture {
-            10.0
-        } else {
-            args.duration_seconds
-        })));
+    let mut control = CaptureControl::new(Some(Duration::from_secs_f64(if simulated {
+        10.0
+    } else {
+        args.duration_seconds
+    })));
     control.cancelled = cancelled.clone();
     while !control.stopped() {
         let frame = match receiver.read_into(&mut samples, &control) {
@@ -522,7 +614,7 @@ fn main() -> Result<()> {
         }
         tracker.observe(timestamp, &candidates, gap, &mut records);
         let mut chosen = None;
-        let trigger = if let Some(band) = discovery_band {
+        let trigger = if let Some(band) = selection_band {
             // Current peak and track mean can sit on opposite sides of
             // the fixed anchor. Only the mean determines band membership.
             let margin = 2 * TRACK_TOLERANCE_HZ;
@@ -556,7 +648,7 @@ fn main() -> Result<()> {
             None
         };
         windows.push(&samples, frame.first_sample, trigger);
-        if discovery_band.is_some() && (chosen.is_some() || gap) {
+        if selection_band.is_some() && (chosen.is_some() || gap) {
             selection.update(&windows, chosen);
         }
         for record in records.drain(..) {
@@ -569,10 +661,7 @@ fn main() -> Result<()> {
             );
         }
     }
-    if args.discovery_fixture
-        && !cancelled.load(Ordering::Relaxed)
-        && processed_samples < 2 * u64::from(RATE)
-    {
+    if simulated && !cancelled.load(Ordering::Relaxed) && processed_samples < 2 * u64::from(RATE) {
         failure = failure.or(Some("fixture_timeout"));
     }
     if receiver.stop().is_err() {
@@ -608,7 +697,7 @@ fn main() -> Result<()> {
         "timing_note":"host UTC anchor plus sample offsets; no hardware UTC or packet timestamp",
         "center_freq_hz":center, "sample_rate_hz":RATE, "target_hypothesis_hz":target,
         "burst_threshold_db":threshold,
-        "minimum_trigger_detections":if args.builtin_decoders {BUILTIN_MIN_TRIGGER_DETECTIONS} else {1},
+        "minimum_trigger_detections":if args.builtin_decoders {selection.min_detections()} else {1},
         "rf_amp_enabled":false, "lna_gain_db":16, "vga_gain_db":20,
         "channel_isolated":false, "capture_elapsed_seconds":capture_elapsed,
         "processed_samples":processed_samples, "sample_flow_verified":processed_samples > 0,
@@ -624,12 +713,21 @@ fn main() -> Result<()> {
         report["target_hypothesis_hz"] = Value::Null;
         report["discovery_start_hz"] = json!(low);
         report["discovery_end_hz"] = json!(high);
+    }
+    if args.focused {
+        report["trigger_tolerance_hz"] = json!(discovery::FOCUS_TOLERANCE_HZ);
+        report["narrow_filter"] = json!(args.narrow_filter);
+    }
+    if args.observe_only {
+        report["observe_only"] = json!(true);
+    }
+    if selection_band.is_some() {
         report["selection"] = json!(selection);
         report["selection"]["busy_or_full_skips"] = json!(windows.skipped_triggers);
         report["track_capacity_evictions"] = json!(tracker.capacity_evictions);
         report["confirmed_tracks"] = json!(tracker.confirmed_tracks);
         report["suppressed_tracks"] = json!(tracker.suppressed_tracks);
-        if args.discovery_fixture {
+        if simulated {
             report["source"] = json!("simulated");
             report["final_receiver_health"] = Value::Null;
             report["drop_accounting"] = json!("unavailable");
@@ -650,12 +748,27 @@ fn main() -> Result<()> {
                 } else {
                     target
                 };
+                let analysis = if args.focused {
+                    let trigger_frequency_hz = selection
+                        .frequency(window.observation_id)
+                        .expect("focused trigger");
+                    Analysis::Focused {
+                        trigger_frequency_hz,
+                        narrow_filter: args.narrow_filter,
+                        check_lag_us: args.check_lag_us,
+                    }
+                } else if args.fan_diagnostics {
+                    Analysis::Fan
+                } else {
+                    Analysis::Standard
+                };
                 decode_builtin_window(
                     &args.decoder,
                     window,
                     center,
                     frequency,
-                    args.fan_diagnostics,
+                    analysis,
+                    args.observe_only,
                     &cancelled,
                 )
             } else {
@@ -707,6 +820,7 @@ mod probe_tests {
             &window,
             434_500_000,
             433_937_500,
+            Analysis::Standard,
             false,
             &AtomicBool::new(false),
         );
@@ -716,6 +830,29 @@ mod probe_tests {
         assert_eq!(result["target_hypothesis_hz"], 433_937_500_u64);
         let args = std::fs::read_to_string(directory.join("args")).unwrap();
         assert!(args.contains("-s\n125000\n"));
+        std::fs::remove_file(directory.join("args")).unwrap();
+        let focused = decode_builtin_window(
+            &decoder,
+            &sensor_window(SensorFixture::Valid),
+            434_420_000,
+            433_920_000,
+            Analysis::Focused {
+                trigger_frequency_hz: 433_919_000,
+                narrow_filter: false,
+                check_lag_us: None,
+            },
+            true,
+            &AtomicBool::new(false),
+        );
+        assert_eq!(focused["decoder"]["outcome"], "not_requested");
+        assert!(
+            !directory.join("args").exists(),
+            "observe-only must not invoke worker"
+        );
+        assert_eq!(focused["channel_bandwidth_hz"], 16_000);
+        assert_eq!(focused["trigger_frequency_hz"], 433_919_000);
+        assert_eq!(focused["target_hypothesis_hz"], 433_920_000);
+        assert_eq!(focused["burst_envelope"]["pulse_count"], 60);
         std::fs::remove_dir_all(directory).unwrap();
     }
 
@@ -832,6 +969,75 @@ mod probe_tests {
                     2
                 }
             );
+        }
+    }
+
+    #[test]
+    fn focused_gate_collects_sparse_repeats_and_rejects_a_stronger_neighbor() {
+        let dt = FFT as f64 / RATE as f64;
+        let target = 433_959_000;
+        let band = (
+            target - discovery::FOCUS_TOLERANCE_HZ,
+            target + discovery::FOCUS_TOLERANCE_HZ,
+        );
+        let mut selection = discovery::Selection::new(true);
+        let mut tracker = tracker();
+        let mut windows = Windows::default();
+        let mut selected = Vec::new();
+        let mut records = Vec::new();
+        // Each burst reaches five hits in 24.8 ms but 24 hits only after
+        // 141 ms. The +17 kHz neighbor would pass the ordinary probe gate.
+        let signals = [
+            candidate(target + 17_000, 40.0),
+            candidate(target - 700, 13.0),
+        ];
+        let samples = vec![Complex32::default(); FFT];
+        for i in 0..4 * 2000 {
+            let time = 1.0 + i as f64 * dt;
+            let burst = i % 2000;
+            let hit = (24..=24 * 24).contains(&burst) && burst % 24 == 0;
+            tracker.observe(time, if hit { &signals } else { &[] }, false, &mut records);
+            let chosen = selection.choose(&tracker, time + dt, 1.0, band);
+            let id = chosen.as_ref().map(|record| record.observation_id);
+            windows.push(&samples, i * FFT as u64, id);
+            if let Some(record) = chosen {
+                assert_eq!(burst, 5 * 24);
+                assert_eq!(record.frequency_hz, target - 700);
+                selected.push(record.observation_id);
+                selection.update(&windows, Some(record));
+            }
+        }
+        assert_eq!(selected.len(), 4);
+        assert_eq!(windows.completed.len(), 3);
+        for &id in &selected[..3] {
+            assert_eq!(selection.frequency(id), Some(target - 700));
+        }
+        assert_eq!(windows.skipped_triggers, 1);
+        assert_eq!(selection.skipped(), 0);
+    }
+
+    #[test]
+    fn focused_gate_applies_frequency_pretrigger_and_segment_limits() {
+        let dt = FFT as f64 / RATE as f64;
+        let band = (
+            TARGET - discovery::FOCUS_TOLERANCE_HZ,
+            TARGET + discovery::FOCUS_TOLERANCE_HZ,
+        );
+        for (offset, onset, spacing, expected, skipped) in [
+            (5_000, 1.010, 0.009, true, 0),
+            (5_001, 1.010, 0.009, false, 0),
+            (0, 1.000, 0.001, false, 1),
+            (0, 1.010, 0.010, false, 1),
+        ] {
+            let mut tracker = tracker();
+            let mut selection = discovery::Selection::new(true);
+            for i in 0..7 {
+                let time = onset + i as f64 * spacing;
+                tracker.observe(time, &[candidate(TARGET + offset, 30.)], false, &mut vec![]);
+                let chosen = selection.choose(&tracker, time + dt, 1.0, band);
+                assert_eq!(chosen.is_some(), expected && i == 4);
+            }
+            assert_eq!(selection.skipped(), skipped);
         }
     }
 

@@ -186,7 +186,12 @@ def decode_details(result: dict[str, Any]) -> dict[str, Any]:
         windows = result["windows"]
         details["window_count"] = len(windows)
         details["skipped_triggers"] = result.get("skipped_triggers")
-        for field in ("retained_in_band", "retained_within_30khz", "discarded_partial_windows"):
+        for field in (
+            "retained_in_band",
+            "retained_within_30khz",
+            "retained_in_focus",
+            "discarded_partial_windows",
+        ):
             if field in result:
                 details[field] = result[field]
         for i, window in enumerate(windows, start=1):

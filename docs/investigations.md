@@ -60,6 +60,104 @@ The HTML contains the ranking and available waterfall cells. Preserve the
 sibling report folders for links to the full evidence. Check personal
 labels, timestamps and decoder fields before sharing a report.
 
+## Follow a repeating signal
+
+> Investigate 433.959 MHz on my HackRF for up to three minutes. Use
+> previous sessions to predict its timing. Try decoding the bursts and
+> show me what held up after retuning.
+
+The focused workflow uses the [prepared probe](m2-survey-decode.md#prepare-once)
+even for measurement alone. Rebuild it if `check_receiver` does not list
+`start_signal_investigation`. Keep the client open while the job runs.
+
+```text
+get_environment_memory(target_hz=433959000)
+check_receiver(source="hackrf-native")
+start_signal_investigation(frequency_hz=433959000, duration_seconds=180, decode=true)
+get_investigation(run_id, wait_seconds=45)
+```
+
+Repeat the last call with the same ID until terminal. Open `report_path` to
+compare the earlier prediction with each capture. Follow a child link or use
+`get_decode_probe` with the child ID for detailed settings and selection counts.
+The normal cancellation and restart rules above apply.
+
+1. SURF snapshots [environmental memory](history.md#environmental-memory)
+   before touching the receiver. Specify a frequency from 1.5 to 5999.5 MHz
+   to test that channel. With no frequency, SURF chooses a supported
+   recurrence in 433.05–434.79 MHz. If none is available, it performs a
+   fixed discovery and needs at least two distinct onsets to proceed.
+2. The probe listens at 8 MS/s with a 12 dB detector threshold. It needs
+   five hits within 40 ms and a measured trigger within ±5 kHz. It retains
+   up to three 500 ms windows per pass in memory. Distinct onsets on the
+   same channel are welcome. The nominal channel is 16 kHz wide. Set
+   `decode=true` only for an explicit rtl_433 request. Otherwise the probe
+   skips the decoder and returns RF measurements.
+3. A prediction tests gaps between onsets inside a clean pass. The first
+   onset supplies the time reference. There is no phase prediction across
+   restarts. At least two tested gaps are needed for a verdict. The
+   independently fitted fresh estimate needs three matching gaps. A
+   capture with host drops or discontinuities stays visible and supplies
+   no timing. SURF also checks requested time against the number of
+   samples received before queueing. A shortfall above 200 ms excludes
+   that pass from timing without assigning a cause. A failed capture
+   stops the investigation. A tested pass that disagrees with the
+   prediction prevents a positive verdict even if 75% of all gaps fit.
+4. With enough time, SURF moves the receiver center from 500 kHz above
+   to 500 kHz below the target. Activity at both tunings is evidence
+   against a simple fixed receiver offset. A poor first capture can
+   instead prompt one recovery at the same tuning. A timing disagreement
+   can prompt a repeat of the control. If both clean passes
+   have weak, centered peaks and no decoder message, the remaining time
+   can test a 10 kHz filter at the second tuning. These are independent
+   bursts. A difference could reflect changing reception.
+
+The budget is 12–300 seconds, default 150, with at most three passes of
+120 seconds each. Setup, shutdown and local analysis can add wall time.
+Short budgets may allow only one useful capture. The presence of a
+spectral peak, pulse count or autocorrelation maximum cannot establish a
+protocol, frame boundary or identity.
+
+### Reading the focused report
+
+The track timeline shows approximate onset times. A track's span includes
+quiet gaps. Detected time counts FFT hits in the strongest contributing
+track. Neither quantity describes a complete transmitted packet. The gold
+marks step one predicted interval beyond each observation.
+
+For each half-second window the probe measures power in 64 µs bins.
+Contrast compares the 99.5th percentile with the median. Pulse counts
+include only excursions lasting at least 128 µs. They can vary with
+signal strength, filter width and noise.
+
+The first and last 200 ms provide a spectral and envelope comparison.
+The reference can contain other activity. A 1,024-point Hann-windowed
+Welch estimate at 125 kS/s gives bins about 122 Hz apart. The strongest
+bin comes from the central ±6 kHz (±3 kHz with the narrower filter).
+The peak change compares the same bin in the two segments. The absolute
+frequency also depends on receiver calibration.
+
+For a repeated envelope pattern, SURF looks for the strongest correlation
+at lags from 4.096 to 80 ms, after removing a local mean. It reports a
+common lag only for a majority of windows, at least three across two
+passes, within 128 µs of a common observation. Each must reach 0.15 and
+twice the reference correlation. This is a clue for further analysis.
+The reported seconds between bursts and milliseconds within a burst
+describe separate phenomena.
+
+If memory has a [lag hypothesis](history.md#prior-focused-attempts),
+SURF freezes it before reception. In each new window it also measures
+the largest correlation within ±128 µs of the prediction, using that
+same range in the reference segment. The score must reach 0.15 and
+twice the reference score. This test can find a repeat even when a
+different lag wins the full search. Only clean passes count toward the
+prediction check. No decoder arguments or sample data come from memory.
+
+Rehearse without hardware using `source="simulated"`, automatic selection
+or `frequency_hz=433920000`. Automatic simulation always starts with a
+two-second discovery fixture. A separate two-second fixture tests the
+focused selection. It supplies no hardware tuning check.
+
 ## How SURF chooses follow-ups
 
 - Choose a band at least 500 kHz wide within 1 MHz to 6 GHz, subject to the

@@ -10,6 +10,8 @@ use std::{collections::VecDeque, ops::Range};
 
 pub const FIXTURE_BAND: (u64, u64) = (433_050_000, 434_790_000);
 pub const FIXTURE_CENTER: u64 = 434_920_000;
+pub const FOCUS_TOLERANCE_HZ: u64 = 5_000;
+const FOCUS_MIN_DETECTIONS: u64 = 5;
 
 #[derive(Default, Serialize)]
 pub struct Selection {
@@ -21,9 +23,29 @@ pub struct Selection {
     simultaneous_skips: u64,
     #[serde(skip)]
     channels: Vec<(u64, u64)>,
+    #[serde(skip)]
+    focused: bool,
 }
 
 impl Selection {
+    // A targeted follow-up accepts separate onsets in the same narrow band.
+    // Sparse tracks in prior surveys reached 24 hits only after 100+ ms,
+    // outside the 40 ms history. Trigger earlier, keeping that history bound.
+    pub fn new(focused: bool) -> Self {
+        Self {
+            focused,
+            ..Self::default()
+        }
+    }
+
+    pub fn min_detections(&self) -> u64 {
+        if self.focused {
+            FOCUS_MIN_DETECTIONS
+        } else {
+            BUILTIN_MIN_TRIGGER_DETECTIONS
+        }
+    }
+
     pub fn validate(band: (u64, u64), center: u64) -> Result<()> {
         let (low, high) = band;
         ensure!(
@@ -56,9 +78,10 @@ impl Selection {
         anchor: f64,
         band: (u64, u64),
     ) -> Option<SignalObservation> {
+        let minimum = self.min_detections();
         let mut eligible = tracker.confirmed_snapshots().into_iter().filter(|r| {
             if r.last_seen != frame_end
-                || r.detection_count != BUILTIN_MIN_TRIGGER_DETECTIONS
+                || r.detection_count != minimum
                 || !(band.0..=band.1).contains(&r.frequency_hz)
             {
                 return false;
@@ -70,10 +93,11 @@ impl Selection {
             } else if r.duration_ms > 40.0 {
                 // A complete onset would already have escaped the pretrigger history.
                 self.sparse_skips += 1;
-            } else if self
-                .channels
-                .iter()
-                .any(|(_, hz)| hz.abs_diff(r.frequency_hz) <= 20_000)
+            } else if !self.focused
+                && self
+                    .channels
+                    .iter()
+                    .any(|(_, hz)| hz.abs_diff(r.frequency_hz) <= 20_000)
             {
                 self.repeated_channel_skips += 1;
             } else {

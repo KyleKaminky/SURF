@@ -12,6 +12,7 @@ from surf_analysis.observations import integer, number
 
 from .collector import REPO_ROOT, observation_db_path
 from .decode_result import summarize
+from .decoder_routes import SENSOR_BAND
 from .probe_controller import MAX_REPORTS as MAX_REPORTS
 from .probe_controller import ProbeController
 from .receiver_readiness import ReceiverSource
@@ -20,12 +21,13 @@ from .runtime_info import MAX_BINARY_BYTES, _file_sha256
 COMMIT = "0c85f7ad3566ff6aefd8aedad569d05023c0c70c"
 ARCHIVE_SHA256 = "897d9932220e61d77cfa2d39fb3eb76ccdb6beb3e4b862bb9b744c67fc3ee227"
 BUNDLE = REPO_ROOT / ".surf/decoder"
+PROBE_REVISION = "focused-v2"
 
 
 def fingerprint(bundle: Path) -> dict[str, str]:
     result = {
         "engine": "rtl_433",
-        "probe_revision": "band-discovery-v1",
+        "probe_revision": PROBE_REVISION,
         "commit": COMMIT,
         "archive_sha256": ARCHIVE_SHA256,
         "radio_drivers": "disabled",
@@ -56,7 +58,11 @@ class DecodeProbe(ProbeController):
             if path.stat().st_size > 2048:
                 raise ValueError("Unexpected decoder manifest size")
             provenance = fingerprint(self.bundle)
-            if json.loads(path.read_bytes()) != provenance:
+            manifest = json.loads(path.read_bytes())
+            if manifest == dict(provenance, probe_revision="band-discovery-v1"):
+                # Still usable for ordinary probes before the next optional rebuild.
+                provenance = manifest
+            elif manifest != provenance:
                 raise ValueError("Decoder fingerprint mismatch")
         except (OSError, ValueError, RecursionError):
             return dict(
@@ -71,6 +77,7 @@ class DecodeProbe(ProbeController):
             info,
             status="ready",
             provenance=provenance,
+            focused=provenance["probe_revision"] == PROBE_REVISION,
             next_step=(
                 "Use start_discovery to find and decode bursts across one band, "
                 "or start_decode_probe for a known frequency."
@@ -154,6 +161,53 @@ class DecodeProbe(ProbeController):
             source, center, duration, mode="discovery", start_freq_hz=low, end_freq_hz=high
         )
 
+    def start_focus_pass(
+        self,
+        frequency_hz: int | None,
+        duration_seconds: float,
+        source: ReceiverSource,
+        decode: bool,
+        reverse: bool,
+        narrow_filter: bool = False,
+        check_lag_us: int | None = None,
+    ) -> dict[str, Any]:
+        """Private investigation step. A missing target requests one fixed-band search."""
+        if not self.capability().get("focused"):
+            return dict(status="unavailable")
+        duration = number(duration_seconds, "duration_seconds", 1, 120)
+        if source == "simulated":
+            if frequency_hz not in (None, 433_920_000) or duration != 2 or reverse:
+                raise ValueError("Unexpected focused fixture settings")
+        elif source != "hackrf-native":
+            raise ValueError("Unknown focus source")
+        if frequency_hz is None:
+            if narrow_filter or reverse or check_lag_us is not None:
+                raise ValueError("Discovery requires standard tuning and filtering")
+            low, high = SENSOR_BAND
+            return self._start(
+                source,
+                high + 130_000,
+                duration,
+                mode="discovery",
+                start_freq_hz=low,
+                end_freq_hz=high,
+                observe_only=not decode,
+            )
+        integer(frequency_hz, "frequency_hz", 1_500_000, 5_999_500_000)
+        if check_lag_us is not None and integer(check_lag_us, "lag", 4096, 80_000) % 64:
+            raise ValueError("Expected a measured lag on the 64 µs grid")
+        center = frequency_hz + (-500_000 if reverse else 500_000)
+        return self._start(
+            source,
+            434_920_000 if source == "simulated" else center,
+            duration,
+            mode="focused",
+            narrow_filter=narrow_filter,
+            check_lag_us=check_lag_us,
+            frequency_hz=frequency_hz,
+            observe_only=not decode,
+        )
+
     def _command(self, job: dict[str, Any], lease: int) -> list[str]:
         args = [
             str(self.bundle / "survey_decode_probe"),
@@ -162,11 +216,20 @@ class DecodeProbe(ProbeController):
             str(self.bundle / "rtl_433"),
         ]
         discovery = job.get("mode") == "discovery"
-        if job["source"] == "simulated" and not discovery:
+        focused = job.get("mode") == "focused"
+        if focused:
+            args.append("--focused")
+            if job.get("narrow_filter"):
+                args.append("--narrow-filter")
+            if job.get("check_lag_us") is not None:
+                args.extend(["--check-lag-us", str(job["check_lag_us"])])
+        if job.get("observe_only"):
+            args.append("--observe-only")
+        if job["source"] == "simulated" and not (discovery or focused):
             args.extend(["--sensor-fixture", "valid"])
         else:
             if job["source"] == "simulated":
-                args.append("--discovery-fixture")
+                args.append("--discovery-fixture" if discovery else "--focused-fixture")
             else:
                 args.extend(["--lease-fd", str(lease)])
             if discovery:

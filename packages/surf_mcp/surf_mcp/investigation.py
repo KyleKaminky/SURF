@@ -12,6 +12,8 @@ from collections.abc import Callable
 from contextlib import ExitStack, closing
 from typing import Any
 
+from surf_analysis.activity import FOCUS_HZ
+from surf_analysis.environment import environment_memory
 from surf_analysis.investigation import rank_sweep
 from surf_analysis.observations import identifier, integer, number
 from surf_analysis.sweep import plan_centers
@@ -20,7 +22,10 @@ from .broadcast import BroadcastReceiver
 from .broadcast_report import export_broadcast
 from .controller import ReceiverController
 from .decode_probe import DecodeProbe
+from .decoder_routes import SENSOR_BAND
 from .discovery_report import export_discovery
+from .focus import conclude, evaluate_pass, next_pass, select_target
+from .focus_report import write_focus_report
 from .inspection_export import export_inspection
 from .investigation_report import write_investigation
 from .investigation_steps import (
@@ -88,6 +93,65 @@ class Investigator:
         integer(max_followups, "max_followups", 1, 3)
         if type(decode) is not bool or source not in ("hackrf-native", "simulated"):
             raise ValueError("Invalid decoder request or receiver source")
+        return self._launch(
+            duration_seconds,
+            source,
+            start_freq_hz=start_freq_hz,
+            end_freq_hz=end_freq_hz,
+            max_followups=max_followups,
+            decode=decode,
+            stage="sweep",
+            candidates=[],
+        )
+
+    def start_signal_investigation(
+        self,
+        frequency_hz: int | None = None,
+        duration_seconds: float = 150,
+        decode: bool = False,
+        source: ReceiverSource = "hackrf-native",
+        lookback_hours: float = 168,
+    ) -> dict[str, Any]:
+        """Investigate a repeating burst with environmental memory and independent captures.
+
+        For a measured frequency, e.g. 433959000 Hz, test its timing and repeat
+        with the receiver tuned on the other side. Omit frequency to select a
+        recurrence from 433.05–434.79 MHz memory or make one discovery first.
+        Budget 12–300 s, up to three passes. Requires the prepared focused probe.
+        Enable decode only for a requested rtl_433 attempt. No IQ recordings.
+        Simulation uses 433920000 Hz or automatic selection and independent fixtures.
+        Poll get_investigation and link report_path. Cancel with stop_monitoring.
+        """
+        if type(decode) is not bool or source not in ("hackrf-native", "simulated"):
+            raise ValueError("Invalid decoder request or receiver source")
+        number(duration_seconds, "duration_seconds", 12, 300)
+        number(lookback_hours, "lookback_hours", 0.01, 168)
+        low, high = SENSOR_BAND
+        if frequency_hz is not None:
+            integer(frequency_hz, "frequency_hz", 1_500_000, 5_999_500_000)
+            if source == "simulated" and frequency_hz != 433_920_000:
+                raise ValueError("Focused simulation uses 433920000 Hz.")
+            if not low + FOCUS_HZ <= frequency_hz <= high - FOCUS_HZ:
+                low, high = frequency_hz - FOCUS_HZ, frequency_hz + FOCUS_HZ
+        if not self.sensor.capability().get("focused"):
+            return dict(
+                status="unavailable",
+                next_step="Run uv run python tools/m2/prepare_decoder.py to enable focus."
+                " No capture started.",
+            )
+        return self._launch(
+            duration_seconds,
+            source,
+            mode="focused",
+            start_freq_hz=low,
+            end_freq_hz=high,
+            target_hz=frequency_hz,
+            lookback_hours=lookback_hours,
+            decode=decode,
+            stage="memory",
+        )
+
+    def _launch(self, duration_seconds: float, source: str, **plan: Any) -> dict[str, Any]:
         with self._lock, ExitStack() as stack:
             if self._closed:
                 raise RuntimeError("Investigation controller is closed")
@@ -98,15 +162,10 @@ class Investigator:
                 run_id=f"inv-{uuid.uuid4().hex}",
                 status="running",
                 source=source,
-                start_freq_hz=start_freq_hz,
-                end_freq_hz=end_freq_hz,
                 started_at=time.time(),
                 duration_seconds=duration_seconds,
-                max_followups=max_followups,
-                decode=decode,
-                stage="sweep",
-                candidates=[],
                 steps=[],
+                **plan,
             )
             save_checkpoint(self.history, job)
             self._latest = copy.deepcopy(job)
@@ -221,7 +280,10 @@ class Investigator:
     ) -> None:
         try:
             with resources:
-                self._investigate(job, session, deadline)
+                if job.get("mode") == "focused":
+                    self._focus(job, session, deadline)
+                else:
+                    self._investigate(job, session, deadline)
         except Exception as exc:
             # Do not return worker output or arbitrary exception text over stdio.
             job.update(status="failed", error=f"{job['stage']} failed ({type(exc).__name__}).")
@@ -230,12 +292,44 @@ class Investigator:
         _finish_steps(job, "failed")
         job.update(stage="finished", finished_at=time.time())
         try:
-            job["report_path"] = write_investigation(
-                self.repo.path.parent, job, repository=self.repo
-            )
+            if job.get("mode") == "focused":
+                job["report_path"] = str(write_focus_report(self.repo.path.parent, job))
+            else:
+                job["report_path"] = write_investigation(
+                    self.repo.path.parent, job, repository=self.repo
+                )
         except Exception:
             job["report_error"] = "Could not export HTML. Retained measurements are available here."
         self._publish(job)
+
+    def _focus(self, job: dict[str, Any], session: ReceiverSession, deadline: float) -> None:
+        job["memory"] = environment_memory(
+            self.repo,
+            self.sensor.recent(),
+            job["source"],
+            job["start_freq_hz"],
+            job["end_freq_hz"],
+            target_hz=job["target_hz"],
+            lookback_hours=job["lookback_hours"],
+            limit=3,
+        )
+        select_target(job)
+        remaining = job["duration_seconds"]
+        while not self._cancel.is_set():
+            step = next_pass(job, min(remaining, deadline - time.monotonic()))
+            if step is None:
+                break
+            remaining -= step["duration_seconds"]
+            job["stage"] = step["kind"]
+            job["steps"].append(step)
+            result = self._decode(job, step, session)
+            if result:
+                evaluate_pass(job, step, result)
+            if step["status"] != "completed":
+                job.update(status=step["status"], error="Focused investigation ended early.")
+                break
+            self._publish(job)
+        conclude(job)
 
     def _investigate(self, job: dict[str, Any], session: ReceiverSession, deadline: float) -> None:
         if self._cancel.is_set():
@@ -319,10 +413,12 @@ class Investigator:
         step["details"] = inspection_details(get(run_id)["inspection"])
         _save_link(step, lambda: export_inspection(self.repo, run_id))
 
-    def _decode(self, job: dict[str, Any], step: dict[str, Any], session: ReceiverSession) -> None:
+    def _decode(
+        self, job: dict[str, Any], step: dict[str, Any], session: ReceiverSession
+    ) -> dict[str, Any] | None:
         tool = step.pop("tool")
         kwargs = step.pop("kwargs")
-        if job["source"] != "simulated":
+        if job["source"] != "simulated" or tool == "start_focus_pass":
             kwargs["duration_seconds"] = step["duration_seconds"]
         start: Callable[..., dict[str, Any]]
         probe: ProbeController
@@ -332,17 +428,22 @@ class Investigator:
         else:
             sensor = DecodeProbe(self.sensor.bundle, self.sensor.history)
             probe = sensor
-            start = (
-                sensor.start_discovery if tool == "start_discovery" else sensor.start_decode_probe
-            )
+            if tool == "start_focus_pass":
+                start = sensor.start_focus_pass
+            elif tool == "start_discovery":
+                start = sensor.start_discovery
+            else:
+                start = sensor.start_decode_probe
         with closing(probe):
             probe.session = session
             result = start(**kwargs)
             if "run_id" not in result:
                 step.update(status="unavailable", reason="Decoder is no longer available.")
-                return
+                return None
             run_id = result["run_id"]
             step.update(run_id=run_id, started_at=result["started_at"])
+            if tool == "start_focus_pass":
+                step["center_freq_hz"] = result["center_freq_hz"]
             self._publish(job)
             while "finished_at" not in result:
                 if self._cancel.wait(0.1):
@@ -351,6 +452,8 @@ class Investigator:
                     result = probe.status(run_id)
                     break
                 result = probe.status(run_id)
+                if tool == "start_focus_pass":
+                    step["sample_flow_verified"] = result.get("sample_flow_verified", False)
                 if time.time() - job["progress_at"] > 3:
                     self._publish(job)
         finish_step(step, result)
@@ -358,3 +461,4 @@ class Investigator:
         if result["status"] == "completed":
             export = export_broadcast if tool == "start_broadcast" else export_discovery
             _save_link(step, lambda: export(result, self.repo.path.parent))
+        return result

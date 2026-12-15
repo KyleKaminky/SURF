@@ -77,6 +77,9 @@ INSTRUCTIONS = (
     "Use check_receiver before new hardware work. One receive job at a time. "
     "To survey, rank peaks and automatically investigate them, use start_investigation "
     "then get_investigation with wait_seconds. Enable decode only on explicit request. "
+    "For recurring bursts read get_environment_memory. To investigate one signal "
+    "or autonomously follow 433 MHz repeats use start_signal_investigation, "
+    "then get_investigation with the same ID. Link its report_path. "
     "For a coverage survey use start_native_sweep, wait_for_capture and "
     "export_native_sweep_report. For a request to discover AND decode a narrow band "
     "use start_discovery, get_decode_probe with wait_seconds and export_discovery_report. "
@@ -103,6 +106,7 @@ def mcp_tool(func: Callable[P, R]) -> Callable[P, R]:
 
 
 mcp_tool(investigator.start_investigation)
+mcp_tool(investigator.start_signal_investigation)
 mcp_tool(investigator.get_investigation)
 mcp_tool(frequency_context)
 register_history_tools(mcp_tool, observation_repository)
@@ -141,6 +145,7 @@ def list_recent_discoveries(
         "end_freq_hz",
         "status",
         "retained_in_band",
+        "retained_in_focus",
         "skipped_triggers",
         "decode_outcome",
     )
@@ -543,6 +548,8 @@ async def check_receiver(source: ReceiverSource = "hackrf-native") -> dict[str, 
     """
     result = await asyncio.to_thread(receiver_controller.check_receiver, source)
     result["experimental_decode"] = await asyncio.to_thread(decode_probe.capability)
+    if result["receive_tasks"] and result["experimental_decode"].get("focused"):
+        result["receive_tasks"].append("start_signal_investigation")
     result["broadcast"] = await asyncio.to_thread(broadcast_receiver.capability)
     result["decoder_catalog"] = decoder_catalog(result["broadcast"], result["experimental_decode"])
     return result

@@ -137,6 +137,24 @@ service and PI in 207 checked groups. It also ran the two-peak simulation
 and the checksum control. The transcript confirms the replay link. It
 does not establish when the live preview became visible in chat.
 
+[Focused investigations](investigations.md#follow-a-repeating-signal) use
+[environmental memory](history.md#environmental-memory) to select a
+recurring frequency and test predictions on new fixed captures. The
+2026-12-15 HackRF One trial over local stdio MCP selected 433.958819 MHz
+without a supplied target. All seven within-pass gaps fit the prior
+18-second cadence across three clean captures. The signal appeared at
+both receiver offsets. The loop also tried a narrower filter. None of the
+eight focused windows produced an rtl_433 message. A subsequent
+433.959 MHz investigation tested an envelope lag of 45.184 ms learned
+from earlier captures. All nine windows passed the comparison against
+their later reference segments. None yielded a decoded message. These
+tests verify the autonomous path on this setup. The connected desktop
+client also completed a three-minute HackRF investigation. Host drops
+and a sample-time shortfall excluded two passes from timing. In the
+remaining pass both gaps fit the predicted cadence and one of two
+windows matched the predicted lag. None of the five windows across
+all three passes yielded a message.
+
 **M2 remains open for a validated device reading.** A connected chat
 received repeated FM RDS data and reopened a correctly predicted blind
 TX028 trial. The latter tests a local pattern learned from one remote.

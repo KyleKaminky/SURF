@@ -201,6 +201,24 @@ support comparing sessions within a fixed storage budget. Rebuild the
 optional bundle after upgrading. A manifest revision prevents a previous
 runner from silently accepting a job it cannot perform.
 
+## Requested investigation loop (2026-12-15)
+
+The requested [focused investigation](../investigations.md#follow-a-repeating-signal)
+allows up to three sequential fixed passes in one 12–300 second request.
+One lease covers the whole operation. Each child exits before the next
+starts. Each pass has its own 120-second cap and the same three-window
+limit. This includes an optional fixed discovery or single timing recovery.
+Standalone probes retain their single-pass behavior.
+
+In focused mode, Rust can select repeats within 5 kHz of a target after
+five hits in 40 ms. It measures the envelope and spectral structure in a
+16 kHz or 10 kHz channel after reception. Only scalar summaries leave the
+probe. Without explicit decoder intent no rtl_433 worker runs. When requested,
+the pinned worker receives the selected channel over the existing private
+pipe. No additional IQ owner, disk recording, profile or transmit capability
+is introduced. Old bundles can still run the original commands. They cannot
+start a focused investigation until rebuilt.
+
 ## Sources
 
 - [rtl_433 pinned input adapter](https://github.com/merbanan/rtl_433/blob/0c85f7ad3566ff6aefd8aedad569d05023c0c70c/src/rtl_433.c)
