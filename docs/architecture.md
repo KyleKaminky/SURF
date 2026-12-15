@@ -21,65 +21,73 @@ Responsibilities:
 - Estimate noise floor and burst candidates
 - Emit structured RF events as newline-delimited JSON
 
-The live Rust process owns raw IQ. No raw IQ is written to normal stdout, logs,
-Python, MCP, or LLM tools. A narrowly scoped M2
-[offline architecture evaluation](decisions/0001-local-decoder-iq-evaluation.md)
-allows synthetic IQ and one user-requested bounded hardware probe through a
-private pipe to one local rtl_433 child. The probe retains selected windows in
-Rust memory and stops the receiver before decoding. This is opt-in development
-code; continuous live decoder integration remains deferred. At the user's
-request, the [local fixture decision](decisions/0002-local-iq-fixtures.md) permits
-Rust-only recording/playback of at most three selected windows under `.surf/iq/`.
-Only metadata leaves that path; recorded playback is always labeled as such.
-Offline TX028 diagnostics may reuse the existing Rust inspector's filtered
-channel through a Rust callback. It feeds only the same private decoder pipe;
-the callback adds no sample-bearing Python or MCP interface.
-The [bounded survey-to-decoder experiment](decisions/0001-local-decoder-iq-evaluation.md#bounded-survey-to-decoder-probe-2026-11-14)
-reuses this Rust-only channel reduction for one explicitly selected frequency
-and rtl_433's built-in decoders. It retains at most three memory-only windows
-and labels outputs as unverified candidates. Normal continuous/MCP decoding is
-still subject to the handoff and association gates in that decision.
+Rust owns the live sample stream. Observations, sweeps and inspections
+produce bounded metadata. The [wide inspector](wide-inspection.md) accumulates
+per-cell power maxima and sample coverage in Rust, with at most 64 time rows
+and 103 frequency columns. A survey has only per-dwell tracks and coverage.
+It cannot reproduce a waterfall or supply a past waveform to a decoder.
 
-## Layer 2: Python Analysis
+The optional [decoder probe](m2-survey-decode.md) shares the receiver lease.
+On explicit request Rust selects up to three 500 ms windows in memory, stops
+reception and feeds a filtered channel to a pinned, radio-disabled rtl_433
+child over a private pipe. The offline sensor uses a synthetic window instead.
+See the [decoder decision](decisions/0001-local-decoder-iq-evaluation.md).
+The [broadcast receiver](broadcast.md) processes a single fixed tuning
+inside Rust for FM RDS, ADS-B, AIS or APRS. It emits only bounded checked
+fields, counts, timing and health. The separate
+[local fixture decision](decisions/0002-local-iq-fixtures.md) permits
+Rust-only recording/playback for the bounded TX028 investigation. No samples
+enter Python, MCP, stdout logs or the language model.
 
-Responsibilities:
+## Layer 2: Python analysis
 
-- Receive RF events
-- Keep rolling in-memory history
-- Cluster repeated signals into device-like groups
-- Summarize active devices and bands
-- Flag simple anomalies compared with baseline
+The [observation repository](observation-service.md) validates versioned
+metadata and upserts cumulative tracks. SQLite stores session settings,
+health, coverage, episodes and watch evidence with age, count and size bounds.
+[Comparison](history.md) uses common healthy tuning and sample time. Label
+snapshots, the latest 256 decoder runs and the latest 256 broadcast runs
+have separate local stores. The
+legacy event and cluster database remains independent.
 
-The MVP starts with deterministic frequency/time clustering before adding ML.
+## Layer 3: MCP server
 
-## Layer 3: MCP Server
+The stdio server starts bounded workers and returns a run ID. A shared file
+lock prevents conflicting jobs, including jobs in other SURF processes.
+Receiver children inherit the lease. Chat can wait for completion or a watch
+match, cancel, inspect retained evidence or export standalone HTML snapshots.
+The [demo guide](demo.md) covers the main paths. Report rendering uses local
+assets and approved aggregates. Only the server host needs the database.
 
-Responsibilities:
+An [investigation](investigations.md) holds one receiver lease from
+survey through follow-ups. Each child borrows the descriptor exclusively,
+flushes its own record and exits before the next capture starts. A separate
+SQLite file retains up to 256 bounded checkpoints, one per investigation.
+The HTML renderer retrieves validated waterfall aggregates directly from
+the observation store. Plot arrays stay out of the MCP result.
 
-- Expose structured tools:
-  - `list_recent_events(limit)`
-  - `get_band_summary(band)`
-  - `get_device_clusters()`
-  - later: `scan_spectrum(start_freq, end_freq)`
-  - later: `investigate_signal(frequency)`
-  - later: `compare_baseline(time_range)`
+A [live broadcast](broadcast.md#live-metadata) uses the same worker and
+exclusive lease as a single summary. Decoder-specific checks validate each
+snapshot and its continuity. A bounded writer queue publishes local NDJSON
+and periodic SQLite checkpoints independently of the receiver loop.
+A slow writer can skip stream updates. Its counters are separate from RF
+health. The controller releases the lease before flushing the terminal row.
 
-MCP tools must return structured summaries only.
+[Optional skills](skills.md) consume these results on the host. There is no
+server plugin loader, callback into skill code or extra receiver owner.
+The core package ships the shared plots. Specialized renderers, reference
+assets, local profiles and application dependencies live with their skills.
 
 ## Layer 4: LLM Analyst
 
 The LLM is an RF analyst that reasons over event summaries, clusters, and anomalies. It never sees raw IQ.
 
-The proposed [guided reverse-engineering workflow](guided-reverse-engineering.md)
-also makes the LLM an experiment planner and candidate-decoder author. Rust would
-compute bounded diagnostic summaries from retained samples; Python could render
-approved aggregates, and MCP would expose evidence and validation outcomes. Skills
-or playbooks guide tool selection and interpretation, not sample access or
-execution privileges. These are target responsibilities, not implemented MCP
-capabilities. New diagnostic/artifact contracts and a constrained candidate-runner
-contract must be defined before integration. In particular, LLM-generated
-configurations require an explicit extension to decision 0001's fixed-profile
-contract; this workflow does not change the existing IQ ownership exceptions.
+For a [guided investigation](guided-reverse-engineering.md), an agent
+coordinates user actions after verified sample flow. SURF validates
+diagnostic data and exposes bounded rows. A skill can compare those
+rows to user-labeled trials and score an independent prediction.
+Arbitrary generated decoder configurations remain outside the
+fixed-profile contract. [Frequency references](frequency-context.md)
+provide offline context separate from measured evidence.
 
 ## Prototype Delivery Sequence
 
@@ -108,9 +116,10 @@ bounded start/stop/status and frequency-watch tools. A per-user lease excludes
 overlapping collectors, monitoring sessions, and legacy surveys, including across
 databases. See [service setup](observation-service.md).
 The observation workflow passed through the connected Codex chat on the tested
-HackRF One configuration. The final USB-disconnect test exposed a generic error
-and unavailable final health counters; the [product specification](product-spec.md)
-carries that diagnostic improvement forward. The delivered requirements are:
+HackRF One configuration. After the USB-disconnect test, the service gained
+an explicit `final_health_unavailable` diagnostic. The
+[product specification](product-spec.md) distinguishes the physical test
+from subsequent automated checks.
 
 1. Ingest `surf.signal_observation.v1`, upserting SQLite by `(capture_id, observation_id)`
    rather than adding cumulative snapshots. Preserve capture settings, coverage,
@@ -133,26 +142,24 @@ retune settling, per-dwell coverage and health, cancellation, and persisted
 metadata. The scheduler reopens direct RX at each dwell. The tested setup
 completed and cancelled a requested 20-minute sweep and passed a 30-minute fixed
 receive soak. Preserve the recorded per-dwell coverage and host-only loss limits.
-Compare equivalent observed bands/settings/time windows, not raw counts across
-unequal dwell times. Historical comparison follows the product specification's
-milestone order.
+Compare equivalent observed bands, settings and exposure with
+`compare_native_sweeps`. Unequal dwell time can make comparisons inconclusive.
 A single HackRF cannot continuously watch all frequencies while sweeping; the
 coverage gaps and scheduling conflicts remain explicit.
 
 Acceptance: "survey this frequency range for 20 minutes" returns a job immediately,
 allows progress/cancel, and produces structured activity and coverage summaries.
 
-### Then: Watches and Delivery
+### Watches and delivery
 
-Implemented: one exclusive frequency watch per session, frequency/power/detected-time
-thresholds, per-track deduplication, cooldown between tracks, and bounded recorded
-alerts. Matching uses cumulative metadata, not payload decoding. Conflicting work
-is rejected, not time-shared. Watches end when their owning MCP server closes normally.
-
-Remaining: multi-rule scheduling, watch-specific hardware acceptance, and alert delivery.
-Choose and test an actual delivery mechanism supported by the selected chat client;
-an MCP tool alone does not guarantee unsolicited user notifications. Define how
-watches can share time with surveys before allowing simultaneous receiver jobs.
+An exclusive watch evaluates frequency, relative power and cumulative
+detection time, deduplicates by track and applies a cooldown. An optional
+[baseline](change-watch.md) freezes exclusion ranges at startup. A foreground
+watch ends with its server. An explicit [background watch](observation-service.md#background-watches)
+uses a separate, finite supervisor with the same receiver lease and SQLite
+stop requests. Both retain matches. The background worker can attempt one
+local desktop notification. The user confirmed delivery on macOS after
+the starting client closed.
 
 Acceptance: a known transmission on the watched frequency creates an alert that
 actually reaches the chosen client, with explicit gaps whenever the radio was elsewhere.

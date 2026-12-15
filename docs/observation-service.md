@@ -1,9 +1,9 @@
 # Observation Storage and MCP Queries
 
-The observation service supports operator-started collection, MCP-controlled
-fixed-band monitoring, and one frequency watch per session. It is not yet a
-wideband survey scheduler or a push-notification service. No raw IQ is captured
-to disk or passed to Python or MCP.
+SURF can monitor a fixed band, watch a frequency, sweep a range or inspect a
+channel. One job owns the receiver at a time. Chat can wait for a watch match
+or retrieve saved results later. These operations keep IQ in Rust and store
+only structured evidence.
 
 ```text
 HackRF -> Rust bounded IQ buffers -> FFT/tracker -> observation JSON
@@ -20,8 +20,8 @@ HackRF -> Rust bounded IQ buffers -> FFT/tracker -> observation JSON
 From the repository root:
 
 ```sh
-uv sync --dev
-cargo build --release -p surf-rf
+uv sync --frozen --dev
+cargo build --release --locked -p surf-rf --bin surf-rf --example broadcast
 
 # Hardware-free, finite end-to-end check:
 uv run --frozen surf-observe --source simulated --duration-seconds 2
@@ -68,7 +68,7 @@ Replace `/absolute/path/to/SURF` with the absolute path to the canonical
 checkout you built. In the configured chat client, ask “Which SURF runtime
 are you connected to? Use `get_runtime_info` and report the checkout, server
 instance ID and start time, receiver executable path and SHA-256, and whether
-`surf.sweep_dwell.v4` is supported.”
+`surf.sweep_dwell.v4` and `surf.wide_inspection.v4` are supported.”
 
 Check that the checkout, Python executable, and receiver binary match the
 intended installation. The binary identity is the executable file observed at
@@ -102,9 +102,14 @@ checks USB access without tuning or starting a capture. `ready` means SURF
 opened and released the device. The result includes `checked_at` as a UTC
 Unix timestamp, the board model when available, and the receive tasks SURF
 supports. Choose an antenna for the band you want to monitor. A receive
-session can verify sample flow and show
-which frequencies were monitored. Protocol decoding is reported separately and
-is currently unavailable.
+session can verify sample flow and show which frequencies were monitored.
+
+The optional [rtl_433 probe](m2-survey-decode.md) has its own readiness field,
+`experimental_decode.status`. A value of `ready` means the local executables
+match their manifest. Validated protocol support (`protocol_decoding`) remains
+`unavailable` for independently validated device profiles. The separate
+`broadcast.status` reports availability of the [broadcast receiver](broadcast.md).
+A missing decoder does not block ordinary receiver work.
 
 If SURF is busy, let the running task finish before retrying. A missing receiver
 executable, an unavailable libhackrf installation, and an absent HackRF have
@@ -119,16 +124,25 @@ capture. Use `get_receiver_status` to check sample flow after starting one.
 | --- | --- |
 | `start_monitoring(center_freq_hz, duration_seconds=60, source="hackrf-native")` | Reserve the receiver and start a fixed-band session; returns `run_id` |
 | `start_frequency_watch(frequency_hz, duration_seconds=1200, ...)` | Start an exclusive watch and persist its trigger evidence |
+| `start_background_watch(frequency_hz, duration_seconds, ...)` | Start a finite local worker that survives normal chat shutdown |
+| `wait_for_capture(run_id, timeout_seconds=25, after_alert_id=None)` | Wait in chat for a watch match or a capture status change |
 | `stop_monitoring(run_id)` | Request cancellation; also works from another MCP process sharing the database |
 | `get_monitoring_status(run_id)` | Retained per-session status, settings, watch rule, and health |
 | `list_watch_alerts(limit=50, run_id=None)` | Query up to 200 retained alerts, optionally by session |
-| `start_signal_inspection(frequency_hz, duration_seconds=15, ...)` | Exclusive narrow-channel inspection, at most 30 seconds |
+| `start_signal_inspection(frequency_hz, duration_seconds=15, ...)` | Inspect a 10–40 kHz channel for up to 30 seconds |
+| `get_signal_inspection(run_id, include_plot_data=false)` | Compact features and provisional modulation evidence |
+| `start_wide_inspection(frequency_hz, duration_seconds=60, span_hz=200000, ...)` | Capture a 100–200 kHz waterfall for up to 300 seconds |
+| `get_wide_inspection(run_id)` | Spectral lines, overlap, episode evidence and waterfall availability |
+| `export_inspection_report(run_id)` | Save a standalone HTML report for a finished narrow or wide inspection |
+| `list_recent_inspections(limit=10, source=None, finished_only=false)` | Find inspection runs again by source and time |
 | `start_native_sweep(start_freq_hz, end_freq_hz, duration_seconds=1200, dwell_seconds=2)` | Exclusive, bounded direct-HackRF range discovery |
+| `start_adaptive_sweep(start_freq_hz, end_freq_hz, ...)` | Take short looks and hold on eligible targets for further inspection |
 | `get_native_sweep_status(run_id)` | Progress and healthy dwell count |
 | `get_native_sweep_results(run_id)` | Bounded candidate bins and ever-visited coverage |
+| `list_recent_sweeps(limit=10, source=None, finished_only=false)` | Find retained native or adaptive surveys without a run ID |
+| `export_native_sweep_report(run_id)` | Finished survey summary and local HTML plot of coverage and detections |
 | `list_native_sweep_dwells(run_id, limit=20, offset=0)` | Paginated tuning and health records |
 | `stop_native_sweep(run_id)` | Request sweep cancellation |
-| `get_signal_inspection(run_id)` | Bounded aggregate diagnostics and provisional modulation evidence |
 | `get_signal_episodes(run_id, limit=50, offset=0)` | Paginated metadata-only activity windows from healthy sweep dwells or a wide inspection |
 | `get_runtime_info()` | Startup server and executable identity, source freshness, accepted receiver metadata schemas |
 | `check_receiver(source="hackrf-native")` | Current non-capturing readiness, receiver model, supported tasks, and next step |
@@ -138,15 +152,93 @@ capture. Use `get_receiver_status` to check sample flow after starting one.
 | `get_observation_band_summary(start_freq_hz, end_freq_hz, since_seconds=300)` | SQL aggregates, separated by simulated/real source |
 | `get_observation_storage_status()` | Retention bounds and pruning counts |
 
-Try: "Use SURF's observation tools to tell me what signals were recently seen
-between 303 and 305 MHz, and whether the receiver is currently monitoring."
-For short button presses use recent observations, not only active signals: a
-half-second activity can end before the next chat query.
+For short button presses, use `list_recent_observations`. A half-second
+activity can end before the next active-signal query. For a sweep follow-up,
+use the measured `strongest_track_frequency_hz` in a candidate group. Its
+`frequency_hz` is the midpoint of a 50 kHz bucket, which can put a narrow
+inspection off target. A follow-up is a separate capture.
 
-The existing frame-event, cluster, and survey tools remain separate legacy paths.
-They do not automatically include these observations. They now share receiver
-ownership with the collector/controller, so overlapping work is rejected. This
-is exclusion, not a time-sharing scheduler or a migration of legacy survey storage.
+Use [survey history](history.md) to compare completed runs with
+`compare_native_sweeps` or annotate a healthy sweep episode with
+`save_signal_label`. Retrieve notes with `list_signal_labels` and remove one
+with `delete_signal_label`. A label applies only to its saved episode.
+
+For [discovery and decoding](m2-survey-decode.md) over a 100 kHz to 2.8 MHz
+band use `start_discovery`. For a known channel use `start_decode_probe`.
+Both share
+`get_decode_probe(run_id, wait_seconds=45)` and `stop_decode_probe`. The probe
+needs fresh RF activity or its own offline fixture. For a controlled [timing experiment](guided-reverse-engineering.md),
+request the matching diagnostics explicitly. The [optional analysis
+skill](skills.md) can compare saved trials without opening the receiver.
+
+The legacy frame-event, cluster and `start_survey` tools use separate
+storage and share the same receiver lease. Legacy surveys use the release
+receiver, take a duration in minutes (up to 30) and return a `survey_id`.
+Use `stop_survey` and `get_survey_status` for those jobs.
+
+## Waiting for a Capture or Watch Match
+
+`wait_for_capture` works with monitoring, watches, inspections and native
+or adaptive sweeps. It waits up to 25 seconds by default, with a range of
+0–45 seconds per call. An `event` of `timeout` leaves the job untouched.
+Call again with the same `run_id`. A `stale` event means the heartbeat is
+out of date. Recheck status before treating the run as finished.
+
+For a hardware-free rehearsal, try the following sequence in chat.
+
+```text
+start_frequency_watch(frequency_hz=304000000, duration_seconds=5,
+                      cooldown_seconds=0.5, source="simulated")
+wait_for_capture(run_id)
+wait_for_capture(run_id, after_alert_id=alert.alert_id)
+list_watch_alerts(run_id=run_id)
+```
+
+On `watch_match`, inspect `alert.observation` and `session`. Pass that
+alert's ID on the next wait to advance to the next stored match. Omitting
+the cursor returns the earliest retained match again. Matches are returned
+before terminal status, even after the watch ends. An unknown, expired or
+wrong-run cursor raises an error. Check `list_watch_alerts` for retained
+matches, newest first. Use `get_monitoring_status` for the run's own status.
+
+Foreground delivery requires an active request. A normal shutdown cancels
+the foreground job.
+
+## Background watches
+
+> Watch 433.934 MHz within 14.5 kHz for 90 seconds in the background.
+> Notify me on this computer at the first track with a peak of at least
+> −67 dBFS and 1.5 ms of cumulative detection. Use a 10-second cooldown.
+
+```text
+start_background_watch(frequency_hz=433934000, tolerance_hz=14500,
+                       duration_seconds=90, min_peak_power_dbfs=-67,
+                       min_detected_ms=1.5, cooldown_seconds=10)
+```
+
+The server returns the run ID only after the worker has acquired the
+receiver. A start cancelled during the handshake closes the pipe without
+acknowledging the worker. The worker exits if the acknowledgement is missing.
+An acknowledged watch holds the same lease as foreground jobs for 1–3600
+seconds or until `stop_monitoring`. A second client can check, wait or stop
+through the same database. There is no restart on reboot. Sleep, logout,
+notification settings and application process cleanup can interrupt delivery.
+
+On the first match the worker attempts one numeric desktop notification
+via macOS `osascript` or Linux `notify-send`. The banner separates accumulated
+detection time from first-to-last span. In `get_monitoring_status`, check
+`watch.delivery.status`. A value of `submitted` means the local command
+succeeded. Only the user can confirm visibility. A failed or unavailable
+notifier leaves the match queryable. Set `desktop=false` to store only.
+Use `list_watch_alerts` for retained matches, including later matches.
+
+The user confirmed the macOS banner after a real 55-second watch outlived
+its starting client. The matched track had 6.144 ms detected within a
+316.416 ms span at 433.934 MHz. Its source is unknown. Linux desktop
+delivery still needs an end-to-end check.
+
+For a deterministic change filter, add a [baseline run ID](change-watch.md)
+to either watch. The same duration, threshold and ownership rules apply.
 
 ## Frequency Watches Without a Chat App
 
@@ -158,16 +250,17 @@ uv run --frozen surf-watch --frequency-hz 304000000 --duration-seconds 60 \
 
 The command prints structured session metadata at startup and retained alerts at
 completion. Ctrl-C/SIGTERM stops the session. MCP tools can query alerts while it
-runs. `--source simulated` never accesses hardware; the existing synthetic tones
-are relative to the tuning center, so they need not fall in your selected watch
-interval. Simulation without an alert is not real-world evidence of silence.
+runs. Add `--source simulated` to try a synthetic tone without hardware.
+Simulated watches with a tolerance below 30 kHz offset the tuner by 55 kHz
+to align the fixture. Wider tolerances use the normal 500 kHz offset and
+may miss the fixture.
 
 The equivalent MCP call is `start_frequency_watch` with these arguments:
 
 ```json
 {
   "frequency_hz": 304000000,
-  "duration_seconds": 1200,
+  "duration_seconds": 60,
   "tolerance_hz": 25000,
   "min_peak_power_dbfs": -60,
   "min_detected_ms": 5,
@@ -176,63 +269,60 @@ The equivalent MCP call is `start_frequency_watch` with these arguments:
 }
 ```
 
-- Controller sessions require 0.1-3600 seconds. Rust receives the duration, with
-  a host watchdog at duration plus five seconds and bounded process cleanup waits.
-  Each controller holds only one worker, not an accumulating background-job list.
+- A watch lasts 0.1–3,600 seconds. Rust receives the duration, with a host
+  watchdog at duration plus five seconds and bounded process cleanup waits.
 - Monitoring uses 8 MS/s, FFT size 2048, and the existing detector confirmation
-  settings. Watches offset tuning by 500 kHz to avoid the DC mask. Tolerance is
-  a half-width (1-250,000 Hz), not a claim about spectral resolution.
+  settings. Hardware watches offset tuning by 500 kHz to avoid the DC mask.
+  Tolerance is a half-width of 1–250,000 Hz.
 - A trigger requires the track's mean frequency within the interval, peak-bin
   dBFS at/above the threshold, and cumulative detected time at/above the minimum.
   This does **not** mean continuously above-threshold energy for that duration.
-- Repeated updates generate at most one alert per retained track. New qualifying
-  tracks are subject to a receipt-time cooldown (minimum 0.1 seconds); continued
-  updates can qualify after cooldown. There is no periodic reminder for one
-  sustained track. No historical observations are replayed into a new watch.
+- Repeated updates generate at most one alert per retained track. Other tracks
+  can qualify after the receipt-time cooldown (0.1–3,600 seconds). No historical
+  observations are replayed into a new watch.
 - Alert insertion and track updates are one transaction. Alerts preserve the
   validated triggering snapshot and rule, including simulated/hardware source.
   Retention pruning can discard history; this is not an exhaustive RF audit log.
 - Start rejects a busy receiver before creating a session. Stop requests are
   idempotent; check `stop_requested` and poll until terminal status. Peer-process
   stop requests are checked on the collector heartbeat, normally within a second.
-- Normal MCP shutdown cancels its own monitoring worker and waits for receiver
-  cleanup. Watches are not independent daemons and are not automatically resumed.
-  Hard process termination cannot run cleanup: status becomes stale, and the
-  finite Rust capture deadline still bounds an orphaned receiver. Restart under
-  the database lock marks previous running sessions interrupted.
-- Alerts are stored, not pushed to your phone/chat. Poll `list_watch_alerts`.
-  No modulation or device-identity claims are inferred from a frequency match.
+- Normal MCP shutdown cancels the server's own worker and waits for cleanup.
+  If the server dies abruptly, the receiver child keeps the lease until it
+  exits. The heartbeat becomes stale. Starting another session under the
+  database lock marks previous running sessions interrupted.
+- A frequency match alone does not identify a device or modulation.
 
 ## Memory and Disk Bounds
 
-- Raw IQ exists only in Rust's bounded working buffers (2 MiB queue plus FFT and
-  library buffers). No temporary raw recording, decoded commands, or IQ database.
+- Normal observation captures use Rust's bounded working buffers (2 MiB queue
+  plus FFT and library buffers). They create no temporary IQ recordings.
 - Python reads 4 KiB chunks, rejects lines over 16 KiB, and keeps at most one
   partial line per pipe. Stdout observations use a strict field/type allowlist.
   Arbitrary stderr is drained and discarded; only allowlisted health counters persist.
 - One cumulative row per `(capture_id, observation_id)` is updated in place.
   Duplicate snapshots do not add detections or extend freshness. Regressing,
   conflicting, and post-terminal updates to retained tracks are rejected.
-- Defaults: 10,000 observation rows, 100 capture rows, and 24 hours since last
-  metadata receipt. Rows are pruned transactionally on writes, heartbeats, and queries.
-  These are repository policy defaults; `Retention` allows bounded alternate
-  policies in code. Limits also apply to active tracks, so counts are retained
-  evidence, not an exhaustive inventory. Pruning counters make this visible.
-- Watch rules are limited to one per retained capture. Alerts are capped at 1,000
-  and 24 hours, and also removed with their parent capture. They share the same
-  database budget; pruning counters include alerts. A retained track remembers
-  its emitted alert even if the alert row itself is pruned.
+- The default age limit is **7 days**. The database also caps observations
+  at 10,000 rows, captures at 100 and sweep dwells at 5,000 across runs.
+  Older evidence can expire early when a limit is reached. Writes, heartbeats
+  and queries prune rows transactionally. See `get_observation_storage_status`
+  for the current limits and pruning counts.
+- Each capture supports one watch rule. The database keeps up to 1,000
+  alerts for up to 7 days by default. Deleting a parent capture removes
+  its alerts. A retained track remembers its alert even after pruning.
 - SQLite uses a 2 MiB page-cache target per connection and a 64 MiB main-database
   page limit. Rollback journals can temporarily require additional disk space.
   Pruning frees pages for reuse; the file need not shrink after deletion. This is
   logical retention, not secure erasure. A full/unwritable database fails collection
   instead of buffering an unbounded backlog in RAM.
-- Connections close promptly. Read tools return at most 200 records. Band
-  aggregation happens in SQL, without loading the complete history into Python.
+- Connections close promptly. Ordinary observation reads return at most 200
+  records. Cross-session history aggregates bounded retained summaries in
+  Python and returns up to 25 groups.
 
-These bounds apply to the **new observation path**. The older event/survey
-prototype still stores individual frame events and is not suitable for unattended
-long-duration recording without additional retention work.
+Separate databases hold up to 256 personal label snapshots and the newest
+256 summaries each for decoder and broadcast runs (64 KiB per summary). Labels remain until deleted. Saved
+HTML exports also survive observation pruning. The legacy event database
+retains individual frame events without automatic pruning.
 
 ## Health and Measurement Semantics
 
@@ -251,15 +341,17 @@ completed, failed, interrupted, or stale sessions, even if the last saved track
 snapshot was active. Recent history preserves the last reported state and adds
 the capture status. Empty/failed/never-monitored states are not reported as silence.
 
-A heartbeat proves collector liveness, not calibrated RF coverage or continuous
-sample delivery. `sample_flow_verified` records whether sample evidence has been
-seen; final Rust counters arrive only at shutdown. No detections can mean quiet,
-below-threshold activity, a masked/filtered frequency, or unverified sample flow.
+A heartbeat shows that the collector is running. `sample_flow_verified`
+records whether sample evidence has arrived. Final Rust counters arrive at
+shutdown. If a run fails with `final_health_unavailable`, retained observations
+may be partial and loss counts are unknown. No detections can mean quiet,
+below-threshold activity, a masked/filtered frequency or unverified sample flow.
 
-Query lookbacks and retention use metadata **receipt time**, not possibly fast
-simulated sample time. Within each snapshot, first/last seen still use Rust's
-approximate sample-time anchor. Simulated results are explicitly labeled and band
-summaries do not combine them with hardware results.
+Observation lookbacks and age limits use metadata **receipt time**. Captures
+age from the last heartbeat, alerts from creation and sweep dwells from
+their start time. First and last detections use Rust's approximate sample-time
+anchor. Simulated results are explicitly labeled and band summaries keep them
+separate from hardware results.
 
 Power is peak-bin dBFS and its arithmetic mean, not dBm, integrated channel power,
 or calibrated energy. Observation modulation remains `UNKNOWN`. The separate
@@ -287,7 +379,7 @@ For the M1 transport acceptance check, build the Rust receiver and run the
 dedicated tests from the canonical checkout:
 
 ```sh
-cargo build --release -p surf-rf
+cargo build --release --locked -p surf-rf --bin surf-rf --example broadcast
 uv run --frozen pytest packages/surf_mcp/tests/test_runtime_acceptance.py
 ```
 

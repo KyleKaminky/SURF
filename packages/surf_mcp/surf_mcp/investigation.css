@@ -1,0 +1,66 @@
+main { overflow-wrap: anywhere }
+a, .ok { color: var(--aqua) }
+a { text-underline-offset: 3px; font-size: 14px }
+.caution { color: var(--gold) }
+.chart { font: 12px var(--mono); color: var(--mute); margin: 22px 29px 12px 0;
+         display: grid; grid-template-columns: 42px 1fr; grid-template-rows: 116px auto }
+.scale { display: flex; flex-direction: column; justify-content: space-between;
+         line-height: 0; align-items: end; padding-right: 10px }
+.plot { position: relative; border: 1px solid var(--line);
+        background: linear-gradient(var(--line) 1px, transparent 1px) top / 100% 25%,
+                    linear-gradient(90deg, var(--line) 1px, transparent 1px) left / 25% 100% }
+.peak { position: absolute; bottom: 0; width: 16px; transform: translateX(-50%);
+        color: var(--aqua); cursor: pointer }
+.peak::before, .peak::after { content: ""; position: absolute; background: currentColor }
+.peak::before { left: 7px; width: 2px; height: 100% }
+.peak::after { top: -4px; left: 4px; width: 8px; height: 8px; border-radius: 100% }
+.peak[aria-current="true"], .peak:hover { color: var(--gold); z-index: 1 }
+.peak[aria-current="true"]::after, .peak:hover::after { box-shadow: 0 0 0 6px #ffbd733d }
+.ticks { grid-column: 2; display: flex; justify-content: space-between; margin-top: 8px }
+.ticks span { width: 0; display: flex; justify-content: center; white-space: nowrap }
+#selected { color: var(--gold); font: 13px var(--mono) }
+.evidence { margin-top: 18px; display: grid; gap: 20px; grid-template-columns: 36% minmax(0, 1fr) }
+nav { min-width: 0; color: var(--mute); font-size: 13px }
+nav h2 { color: var(--ink) }
+.ranks { position: relative; overflow-y: auto; max-height: 48vh; scrollbar-color: #43586c #101a29 }
+.rank { display: grid; grid-template-columns: 30px 1fr auto; align-items: center;
+        font: 13px var(--mono); padding: 10px; color: var(--mute); gap: 4px;
+        border: 1px solid transparent; border-bottom-color: var(--line); text-decoration: none }
+.rank strong { color: var(--ink); font-size: 15px; font-weight: 500 }
+.rank small { grid-column: 2 / 4; font: 12px system-ui }
+.rank[aria-current="true"] { background: #ffbd730b; border-color: #d5a365; border-radius: 6px }
+.rank[aria-current="true"] strong, .rank[aria-current="true"] span:first-child { color: var(--gold) }
+.rank:hover, .rank:focus-visible { outline: 1px solid var(--aqua); outline-offset: -2px }
+article + article { margin-top: 12px }
+article[hidden] + article { margin-top: 0 }
+article h2 { font: 21px var(--mono); color: var(--gold) }
+h3 { font-size: 16px; font-weight: 550; margin: 0 }
+h4 { font-size: 14px; font-weight: 550; margin: 16px 0 0 }
+article p { margin-top: 4px }
+.fields { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit,minmax(115px,1fr));
+          margin: 10px 0 }
+.fields dt::first-letter { text-transform: uppercase }
+.steps { margin-top: 20px; border-top: 1px solid var(--line); padding-top: 18px }
+.step { padding-left: 18px; margin-left: 4px; position: relative }
+.step:not(:last-child) { border-left: 1px solid #43586c; padding-bottom: 22px }
+.step::before { content: ""; width: 8px; height: 8px; position: absolute; left: -5px;
+                top: 7px; border-radius: 100%; background: var(--mute) }
+.step .bar { margin: 0 0 4px }
+.links { display: flex; gap: 14px; flex-wrap: wrap }
+.links:not(:empty) { margin-top: 8px }
+@media (max-width: 920px) {
+  .evidence { grid-template-columns: minmax(0, 1fr) }
+  .ranks { max-height: 190px }
+  .rank strong { font-size: 14px }
+  .rank { padding: 7px 5px; font-size: 12px }
+}
+@media (max-width: 580px) {
+  .ticks span:nth-child(even) { display: none }
+  .chart { grid-template-columns: 36px 1fr; grid-template-rows: 86px auto; font-size: 10px }
+  #selected { font-size: 11px }
+}
+.embedded-waterfall { margin: 16px 0 20px; padding-top: 12px }
+.embedded-waterfall .bar { gap: 8px }
+.embedded-waterfall h2 { font: 550 16px system-ui; color: var(--ink); margin-right: auto }
+.embedded-waterfall output { order: 1; width: 100%; font-size: 12px; min-height: 1.4em }
+.embedded-waterfall canvas { min-width: 590px }

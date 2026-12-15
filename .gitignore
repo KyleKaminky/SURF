@@ -11,3 +11,6 @@ build/
 *.egg-info/
 *.log
 .surf/
+# Local links to optional skills stay with the checkout. Keep real skill folders.
+/.agents/skills/*
+!/.agents/skills/*/

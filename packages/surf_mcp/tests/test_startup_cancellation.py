@@ -64,7 +64,8 @@ def test_startup_stop_classification(
         binary.chmod(0o700)
 
         def spawn(*args: Any, **kwargs: Any) -> subprocess.Popen[bytes]:
-            child = popen(*args, **kwargs, pass_fds=(ready_write,))
+            kwargs["pass_fds"] = (*kwargs["pass_fds"], ready_write)
+            child = popen(*args, **kwargs)
             children.append(child)
             # Make the stop visible only once the child has set its disposition.
             readable, _, _ = select.select([ready_read], [], [], 5)

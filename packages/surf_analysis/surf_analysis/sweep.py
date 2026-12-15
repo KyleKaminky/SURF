@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable
 from typing import Any
 
 from .inspection import REASONS
@@ -114,15 +115,27 @@ TARGET_FIELDS = {
     "inspection_window_ms",
 }
 EPISODE_MODULATION_FIELDS = {
-    "schema_version", "observation_id", "frequency_hz", "analysis_window_ms",
-    "window_count", "known_window_count", "supporting_window_count",
-    "unknown_window_count", "channel_rms_dbfs_max", "mean_amplitude_contrast",
-    "mean_frequency_separation_hz", "mean_on_frequency_std_hz",
-    "modulation_guess", "decision_reason",
+    "schema_version",
+    "observation_id",
+    "frequency_hz",
+    "analysis_window_ms",
+    "window_count",
+    "known_window_count",
+    "supporting_window_count",
+    "unknown_window_count",
+    "channel_rms_dbfs_max",
+    "mean_amplitude_contrast",
+    "mean_frequency_separation_hz",
+    "mean_on_frequency_std_hz",
+    "modulation_guess",
+    "decision_reason",
 }
 EPISODE_REASONS = REASONS | {
-    "periodic_envelope_stable_carrier", "continuous_frequency_variation",
-    "insufficient_episode_evidence", "conflicting_windows", "window_budget_exhausted",
+    "periodic_envelope_stable_carrier",
+    "continuous_frequency_variation",
+    "insufficient_episode_evidence",
+    "conflicting_windows",
+    "window_budget_exhausted",
 }
 
 
@@ -144,6 +157,27 @@ def plan_centers(start_hz: int, end_hz: int, sample_rate_hz: int) -> tuple[list[
     return centers, radius
 
 
+def dwell_coverage_bands(dwell: dict[str, Any]) -> list[tuple[int, int]]:
+    """Return the usable frequency intervals of a healthy retained dwell."""
+    if not dwell["coverage_valid"]:
+        return []
+    low, high = dwell["usable_start_hz"], dwell["usable_end_hz"]
+    center, guard = dwell["center_freq_hz"], dwell["dc_exclusion_hz"]
+    bands = [(low, min(high, center - guard)), (max(low, center + guard), high)]
+    return [(start, end) for start, end in bands if start < end]
+
+
+def covered_fraction(bands: Iterable[tuple[int, int]], start_hz: int, end_hz: int) -> float:
+    """Fraction of the requested band visited at least once by healthy dwells."""
+    covered = 0
+    right = start_hz
+    for low, high in sorted(bands):
+        if high > right:
+            covered += high - max(low, right)
+            right = high
+    return round(covered / (end_hz - start_hz), 6)
+
+
 def validate_sweep_dwell(payload: Any, settings: dict[str, Any]) -> dict[str, Any]:
     adaptive = "sweep_scan_seconds" in settings
     if not isinstance(payload, dict):
@@ -153,8 +187,7 @@ def validate_sweep_dwell(payload: Any, settings: dict[str, Any]) -> dict[str, An
     )
     has_episode = adaptive and version == "surf.sweep_dwell.v4"
     has_wide = adaptive and (
-        version == "surf.sweep_dwell.v3"
-        or (has_episode and "wide_followup" in payload)
+        version == "surf.sweep_dwell.v3" or (has_episode and "wide_followup" in payload)
     )
     fields = (
         DWELL_FIELDS

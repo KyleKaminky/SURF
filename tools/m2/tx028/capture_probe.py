@@ -43,6 +43,8 @@ FILES = [
     "crates/surf-rf/src/observation.rs",
     "crates/surf-rf/examples/tx028_capture_probe.rs",
     "crates/surf-rf/examples/tx028_iq_evaluation.rs",
+    "crates/surf-rf/examples/support/discovery.rs",
+    "crates/surf-rf/examples/support/probe_io.rs",
     "crates/surf-rf/examples/support/tx028_windows.rs",
     "crates/surf-rf/examples/support/tx028_recording.rs",
     "tools/m2/tx028/iq-profile.txt",

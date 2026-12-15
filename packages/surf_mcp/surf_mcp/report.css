@@ -1,0 +1,65 @@
+:root {
+  color-scheme: dark;
+  --ink: #f1f6fc;
+  --mute: #a6b8cc;
+  --line: #283849;
+  --aqua: #68efce;
+  --gold: #ffbd73;
+  --mono: "SF Mono", Menlo, Consolas, monospace;
+}
+* { box-sizing: border-box }
+body { margin: 0; background: #0a101a; color: var(--ink); font: 15px/1.45 system-ui, sans-serif;
+       font-variant-numeric: tabular-nums }
+main { width: min(1200px, 94%); margin: auto; padding: clamp(18px, 3vh, 36px) 0 }
+header, .overview, .bar, .legend { display: flex; flex-wrap: wrap; align-items: center; gap: 12px }
+header { font: 12px var(--mono); text-transform: uppercase; letter-spacing: .09em;
+         color: var(--mute); padding-bottom: 15px; border-bottom: 1px solid var(--line) }
+header span, .bar output { margin-left: auto }
+.brand { color: var(--aqua); font: 850 18px system-ui; letter-spacing: .15em;
+         display: flex; align-items: center; gap: 14px; margin-right: 4px }
+.brand i { background: currentColor; width: 3px; height: 15px; margin-left: 10px;
+           box-shadow: -5px 4px, 5px -4px, 10px 0; transform: skewX(-16deg) scaleY(.75) }
+h1 { font-size: clamp(24px,3vw,38px); font-weight: 620; letter-spacing: -.04em; line-height: 1.15 }
+h1, h2, figure, dl, dd { margin: 0 }
+h2 { font-size: 17px; font-weight: 580; letter-spacing: -.01em }
+.overview { justify-content: space-between; margin: 21px 0 18px }
+.source { color: var(--aqua); font: 14px var(--mono) }
+.source span { color: var(--mute) }
+.metrics, .details { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 14px }
+dt, footer, figcaption, .legend, p { color: var(--mute); font-size: 13px }
+.metrics dt { text-transform: uppercase; font: 11px var(--mono); letter-spacing: .09em }
+dd { font: 14px var(--mono); overflow-wrap: anywhere; margin-top: 4px }
+.metrics dd { font-size: clamp(16px,2vw,23px) }
+section { border-top: 1px solid var(--line); margin-top: 20px; padding-top: 16px }
+.panel { background: #101a29; border: 1px solid var(--line); border-radius: 12px;
+         padding: clamp(12px,1.6vw,22px) }
+.bar { justify-content: space-between; margin-bottom: 12px }
+.bar output { color: var(--aqua); font: 13px var(--mono) }
+button { font: 13px system-ui; padding: 5px 12px; border: 1px solid #43586c;
+         background: transparent; border-radius: 6px; color: var(--ink); cursor: pointer }
+button:hover, button:focus-visible { background: #193544; border-color: var(--aqua) }
+svg { width: 100%; height: auto; display: block; font-family: var(--mono) }
+.legend { gap: 8px 20px }
+.legend i { display: inline-block; width: 10px; height: 10px; margin-right: 7px }
+.scroll { overflow-x: auto }
+.scroll svg { min-width: 680px }
+table { border-collapse: collapse; width: 100%; font-size: 14px; white-space: nowrap }
+th { font-weight: 500; color: var(--mute); font-size: 13px }
+td, th { text-align: right; border-bottom: 1px solid var(--line); padding: 10px 8px }
+td { font-family: var(--mono) }
+td:first-child, th:first-child { text-align: left }
+td:first-child { color: var(--aqua) }
+tbody tr:hover { background: #152638 }
+footer { margin-top: 20px; overflow-wrap: anywhere }
+p { max-width: 110ch; margin: 10px 0 0 }
+.warning { color: var(--gold); border-left: solid 3px; padding-left: 12px; font-size: 15px }
+.plots { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 22px }
+.densities { grid-template-columns: repeat(3,minmax(0,1fr)) }
+@media(max-width:760px) {
+  .metrics, .details { grid-template-columns: repeat(2,minmax(0,1fr)) }
+  .plots { grid-template-columns: 1fr }
+  header span { width: 100% }
+  .bar output { margin-left: 0 }
+}
+canvas { width: 100%; min-width: 760px; display: block; cursor: crosshair }
+canvas:focus-visible { outline: 1px solid var(--aqua); outline-offset: -2px }

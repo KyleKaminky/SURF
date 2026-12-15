@@ -22,6 +22,7 @@ PROBE_SCHEMA = "surf.receiver_probe.v1"
 
 _RECEIVE_TASKS = (
     "start_monitoring",
+    "start_investigation",
     "start_native_sweep",
     "start_adaptive_sweep",
     "start_signal_inspection",

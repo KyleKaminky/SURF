@@ -12,6 +12,7 @@ from surf_analysis.inspection import validate_inspection
 from surf_analysis.observation_store import ObservationRepository
 
 from .collector import observation_db_path
+from .reports import page
 
 
 def heatmap(values: list[int], maximum: int, title: str) -> str:
@@ -19,7 +20,7 @@ def heatmap(values: list[int], maximum: int, title: str) -> str:
     cell = 256 / grid
     parts = [
         f'<svg viewBox="0 0 320 320" role="img" aria-label="{title}">',
-        '<rect x="32" y="16" width="256" height="256" fill="#f4f6f5"/>',
+        '<rect x="32" y="16" width="256" height="256" fill="#070f1d"/>',
     ]
     for i, count in enumerate(values):
         if count:
@@ -27,11 +28,11 @@ def heatmap(values: list[int], maximum: int, title: str) -> str:
             x, y = 32 + (i % grid) * cell, 16 + (grid - 1 - i // grid) * cell
             parts.append(
                 f'<rect x="{x:g}" y="{y:g}" width="{cell:g}" height="{cell:g}" '
-                f'fill="#006f69" opacity="{opacity:.4f}"><title>{count} samples</title></rect>'
+                f'fill="#68efce" opacity="{opacity:.4f}"><title>{count} samples</title></rect>'
             )
     parts.append(
         '<path d="M160 16V272 M32 144H288" stroke="#828787" stroke-width=".5"/>'
-        '<g font-size="12" fill="#303637"><text x="28" y="290">-1</text>'
+        '<g font-size="12" fill="#a6b8cc"><text x="28" y="290">-1</text>'
         '<text x="156" y="290">0</text><text x="278" y="290">+1</text>'
         '<text x="150" y="312">I / scale</text><text x="3" y="20">+1</text>'
         '<text x="8" y="148">0</text><text x="3" y="272">-1</text></g></svg>'
@@ -41,12 +42,12 @@ def heatmap(values: list[int], maximum: int, title: str) -> str:
 
 def bars(values: list[int], title: str, left: str, right: str) -> str:
     maximum = max(max(values), 1)
-    parts = [f'<svg viewBox="0 0 480 180" role="img" aria-label="{title}">']
+    parts = [f'<svg viewBox="0 0 480 180" fill="#a6b8cc" role="img" aria-label="{title}">']
     for i, count in enumerate(values):
         height = count / maximum * 120
         parts.append(
             f'<rect x="{32 + i * 13}" y="{136 - height:.2f}" width="11" '
-            f'height="{height:.2f}" fill="#815379"><title>{count} samples</title></rect>'
+            f'height="{height:.2f}" fill="#ffbd73"><title>{count} samples</title></rect>'
         )
     parts.append(
         f'<path d="M32 136H448" stroke="#777"/><g font-size="12">'
@@ -79,18 +80,18 @@ def trace(
                 upper = 136 - min(1, max(0, (high_values[i] - low) / (high - low))) * 112
                 points.append(
                     f'<path d="M{x:.2f} {lower:.2f}V{upper:.2f}" '
-                    'stroke="#815379" stroke-width="3" opacity=".4"/>'
+                    'stroke="#ffbd73" stroke-width="3" opacity=".4"/>'
                 )
             elif len(values) <= 32:
-                points.append(f'<circle cx="{x:.2f}" cy="{y:.2f}" r="2" fill="#006f69"/>')
+                points.append(f'<circle cx="{x:.2f}" cy="{y:.2f}" r="2" fill="#68efce"/>')
     line_path = " ".join(line)
     return (
-        f'<svg viewBox="0 0 480 180" role="img" aria-label="{title}">'
+        f'<svg viewBox="0 0 480 180" fill="#a6b8cc" role="img" aria-label="{title}">'
         '<path d="M32 24V136H448" stroke="#777" fill="none"/>'
         + "".join(points)
-        + f'<path d="{line_path}" stroke="#006f69" stroke-width="1.5" fill="none"/>'
-        + f'<g font-size="11"><text x="1" y="26">{high:g}</text>'
-        f'<text x="1" y="136">{low:g}</text><text x="32" y="161">0 ms</text>'
+        + f'<path d="{line_path}" stroke="#68efce" stroke-width="1.5" fill="none"/>'
+        + f'<g font-size="11"><text x="1" y="20">{high:g}</text>'
+        f'<text x="1" y="149">{low:g}</text><text x="32" y="161">0 ms</text>'
         f'<text x="448" y="161" text-anchor="end">{duration:.1f} ms</text></g></svg>'
     )
 
@@ -186,42 +187,34 @@ def render_report(result: dict[str, Any]) -> str:
         f"<div><dt>{html.escape(k)}</dt><dd>{html.escape(str(v))}</dd></div>"
         for k, v in evidence.items()
     )
-    return f"""<!doctype html><html lang="en"><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>SURF signal inspection</title>
-<style>
-*{{box-sizing:border-box}}
-body{{margin:0;background:#fff;color:#202526;font:15px system-ui,sans-serif;letter-spacing:0}}
-main{{max-width:1080px;margin:auto;padding:24px}}
-h1{{font-size:28px;margin:0 0 10px}}h2{{font-size:16px}}
-p{{line-height:1.5;max-width:90ch}}.plots{{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:24px}}
-.densities{{grid-template-columns:repeat(3,minmax(0,1fr))}}
-figure{{margin:0;border-top:1px solid #ccd1cf;padding:12px 0}}
-svg{{display:block;width:100%;height:auto}}
-figcaption{{font-size:12px;color:#535d59}}
-dl{{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 24px}}
-dt{{color:#58615e;font-size:12px}}dd{{margin:3px 0;overflow-wrap:anywhere}}
-.notice{{border-left:4px solid #815379;padding-left:12px}}
-@media(max-width:700px){{main{{padding:16px}}.plots,dl{{grid-template-columns:1fr}}h1{{font-size:24px}}}}
-</style><main><h1>SURF signal inspection</h1>
-<p>{data["frequency_hz"] / 1e6:.6f} MHz / {bandwidth / 1000:g} kHz channel /
-{html.escape(data["source"])}</p>
-<p class="notice">Experimental modulation evidence, not a device identity or calibrated probability.
-These are channel-sample densities, not synchronized symbol constellations. Correction removes an
-estimated constant offset and phase reference, not intentional modulation. If the carrier estimate
-is
-invalid, the corrected plot is only a mathematical recentering.</p>
-<dl>{rows}</dl><section class="plots densities">{"".join(density_panels)}</section>
+    body = f"""
+<p>Provisional modulation evidence from the strongest examined window.
+These are channel-sample densities, not synchronized symbol constellations.
+An invalid carrier estimate makes the corrected plot a mathematical recentering only.</p>
+<section class="plots densities panel">{"".join(density_panels)}</section>
 <section class="plots">{"".join(diagnostic_panels)}</section>
-<p>Only the strongest examined window is shown. Traces cover {64 if extended else 32} time bins;
-the purple range shows the 10th-90th percentiles when available. Fast transitions can still
-disappear within a bin. The gated I/Q density includes high-amplitude samples only; it is not
-a decoded constellation. Frequency statistics exclude low-amplitude samples.
-Histogram tails are clamped to edge bins.
-No ordered IQ samples are stored in this file.</p>
-<p>Capture: {html.escape(data["capture_id"])}. Method: {data["method"]}.
-Failed, stale, or incomplete captures are not validated classification evidence.
-</p></main></html>"""
+<p>Traces span {64 if extended else 32} time bins. Amber ranges show the
+10th-90th percentiles when available. Fast transitions can disappear within a bin.
+Frequency estimates exclude low amplitudes. Histogram tails are clamped.</p>
+<section><dl class="details">{rows}</dl>
+<p>Capture {html.escape(data["capture_id"])} · {data["method"]}</p></section>"""
+    metrics = {
+        "Channel": f"{bandwidth / 1000:g} kHz",
+        "Channel RMS": f"{data['channel_rms_dbfs']:.1f} dBFS",
+        "Window": f"{data['window_duration_ms']:.1f} ms",
+        "Provisional": data["modulation_guess"],
+    }
+    warning = ""
+    if session["status"] != "completed" or data["sample_gaps"] or data["clipped_fraction"] > 0.001:
+        warning = "Diagnostic only. Capture or signal quality checks were incomplete or failed."
+    return page(
+        f"{data['frequency_hz'] / 1e6:.6f} MHz",
+        "Signal inspection",
+        {"run_id": data["capture_id"], "source": data["source"], **session},
+        metrics,
+        body,
+        warning=warning,
+    )
 
 
 def main() -> None:

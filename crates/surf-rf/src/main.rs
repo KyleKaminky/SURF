@@ -25,10 +25,45 @@ use surf_rf::{
     inspection::SignalInspector,
     observation::{EndReason, ObservationTracker, SignalObservation, TrackerConfig},
     sweep::SweepPlan,
-    wide_inspection::WideSpectralInspector,
+    wide_inspection::{LiveRow, LiveWaterfall, WideSpectralInspector},
 };
 
 const MAX_TRACKS: usize = 64;
+
+#[derive(serde::Serialize)]
+struct LiveRecord<'a> {
+    schema_version: &'static str,
+    capture_id: &'a str,
+    source: &'a str,
+    dropped_samples: u64,
+    invalid_transfers: u64,
+    #[serde(flatten)]
+    row: LiveRow,
+}
+
+// A slow display must never stall RX. POSIX guarantees atomic pipe writes
+// at this size even on macOS. Missing rows are visible from their indices.
+fn try_preview(record: &LiveRecord<'_>, json: &mut Vec<u8>, fd: i32) -> Result<()> {
+    json.clear();
+    serde_json::to_writer(&mut *json, record)?;
+    json.push(b'\n');
+    anyhow::ensure!(json.len() <= 512, "oversized waterfall row");
+    // SAFETY: fd is the nonblocking stdout descriptor. The slice lives
+    // through the syscall. No buffered output is mixed with these writes.
+    let sent = unsafe { libc::write(fd, json.as_ptr().cast(), json.len()) };
+    if sent < 0 {
+        let error = io::Error::last_os_error();
+        if matches!(
+            error.kind(),
+            io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+        ) {
+            return Ok(());
+        }
+        return Err(error.into());
+    }
+    anyhow::ensure!(sent as usize == json.len(), "partial waterfall row");
+    Ok(())
+}
 
 #[derive(serde::Serialize)]
 struct ObservationRecord<'a> {
@@ -120,7 +155,18 @@ fn main() -> Result<()> {
             cli.wide_span_hz,
             cli.fft_size,
         )
+        .with_waterfall()
     });
+    // A fast simulator can place the selected inspection window beyond the
+    // requested duration. Also bound sample time, to within one FFT frame.
+    let mut frame_limit = cli.frames.unwrap_or(u64::MAX);
+    if (wide_inspector.is_some() || inspector.is_some())
+        && matches!(cli.source, SourceKind::Simulated)
+    {
+        let duration = cli.duration_seconds.expect("validated inspection duration");
+        let frames = (duration * cli.sample_rate_hz as f64 / cli.fft_size as f64).ceil();
+        frame_limit = frame_limit.min(frames as u64);
+    }
     let stdout = io::stdout();
     let output = stdout.lock();
     let fd = output.as_raw_fd();
@@ -179,9 +225,10 @@ fn main() -> Result<()> {
     let mut discontinuities = 0_u64;
     let mut expected_sample = 0;
     let mut json = Vec::with_capacity(1024);
+    let mut live = cli.live_waterfall.then(LiveWaterfall::default);
 
     let outcome = (|| -> Result<()> {
-        while !control.stopped() && cli.frames.is_none_or(|limit| frame_count < limit) {
+        while !control.stopped() && frame_count < frame_limit {
             let Some(frame) = source
                 .read_into(&mut samples, &control)
                 .context("receiving IQ")?
@@ -201,7 +248,31 @@ fn main() -> Result<()> {
                 continue;
             }
             if let Some(inspector) = &mut wide_inspector {
-                inspector.push(&samples, frame.first_sample);
+                if let Some(live) = &mut live {
+                    if let Some(row) = inspector.push_live(&samples, frame.first_sample, live) {
+                        let stats = source.stats();
+                        try_preview(
+                            &LiveRecord {
+                                schema_version: "surf.waterfall_row.v1",
+                                capture_id: &capture_id,
+                                source: source_name,
+                                dropped_samples: stats.dropped_samples,
+                                invalid_transfers: stats.invalid_transfers,
+                                row,
+                            },
+                            &mut json,
+                            fd,
+                        )?;
+                    }
+                    if matches!(cli.source, SourceKind::Simulated) && frame_count % 32 == 0 {
+                        let elapsed = expected_sample as f64 / cli.sample_rate_hz as f64;
+                        let pace =
+                            Duration::from_secs_f64(elapsed).saturating_sub(started.elapsed());
+                        std::thread::sleep(pace);
+                    }
+                } else {
+                    inspector.push(&samples, frame.first_sample);
+                }
                 continue;
             }
             if matches!(cli.output, OutputKind::Observations) {
@@ -348,6 +419,10 @@ fn main() -> Result<()> {
 }
 
 fn validate_cli(cli: &Cli) -> Result<()> {
+    anyhow::ensure!(
+        !cli.live_waterfall || matches!(cli.output, OutputKind::WideInspection),
+        "live waterfall requires wide inspection output"
+    );
     anyhow::ensure!(
         cli.simulated_inspection_kind.is_none()
             || (matches!(cli.source, SourceKind::Simulated)
@@ -607,6 +682,7 @@ mod tests {
                 "10",
             ],
             vec!["surf-rf", "--output", "inspection"],
+            vec!["surf-rf", "--live-waterfall"],
             vec!["surf-rf", "--inspect-frequency-hz", "304000000"],
             vec![
                 "surf-rf",

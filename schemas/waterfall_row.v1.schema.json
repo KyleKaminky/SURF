@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "surf.waterfall_row.v1",
+  "title": "SURF 256-frame live peak-power preview",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version", "capture_id", "source", "index", "frames", "first_bin_hz", "peak_dbfs",
+    "sample_gaps", "clipped_samples", "dropped_samples", "invalid_transfers"
+  ],
+  "properties": {
+    "schema_version": {"const": "surf.waterfall_row.v1"},
+    "capture_id": {"type": "string", "pattern": "^[A-Za-z0-9_.:-]{1,128}$"},
+    "source": {"enum": ["hackrf", "simulated"]},
+    "index": {"type": "integer", "minimum": 0, "maximum": 2289},
+    "frames": {"type": "integer", "minimum": 1, "maximum": 256},
+    "first_bin_hz": {"type": "number", "minimum": 1000000, "maximum": 6000000000},
+    "peak_dbfs": {"type": "string", "pattern": "^[A-Za-z0-9_-]{51,103}$"},
+    "sample_gaps": {"type": "integer", "minimum": 0},
+    "clipped_samples": {"type": "integer", "minimum": 0},
+    "dropped_samples": {"type": "integer", "minimum": 0},
+    "invalid_transfers": {"type": "integer", "minimum": 0}
+  }
+}

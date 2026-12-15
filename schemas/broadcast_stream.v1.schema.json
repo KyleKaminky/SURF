@@ -1,0 +1,70 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "surf.broadcast.stream.v1",
+  "title": "SURF live broadcast metadata envelope",
+  "description": "One NDJSON record. SURF validates protocol-specific result fields and cross-record continuity separately.",
+  "type": "object",
+  "required": [
+    "schema", "run_id", "application", "source", "frequency_hz", "center_freq_hz",
+    "duration_seconds", "live", "status", "started_at", "sample_flow_verified", "provenance"
+  ],
+  "properties": {
+    "schema": {"const": "surf.broadcast.stream.v1"},
+    "run_id": {"type": "string", "pattern": "^[0-9a-f]{32}$"},
+    "application": {"enum": ["adsb", "ais", "aprs", "fm-rds"]},
+    "source": {"enum": ["hackrf-native", "simulated"]},
+    "frequency_hz": {"type": "integer", "minimum": 1},
+    "center_freq_hz": {"type": "integer", "minimum": 1},
+    "duration_seconds": {"type": "number", "minimum": 1, "maximum": 600},
+    "live": {"const": true},
+    "status": {"enum": ["starting", "listening", "stopping", "completed", "cancelled", "failed"]},
+    "started_at": {"type": "number"},
+    "finished_at": {"type": "number"},
+    "progress_at": {"type": "number"},
+    "sample_flow_verified": {"type": "boolean"},
+    "provenance": {
+      "type": "object",
+      "required": ["engine", "sha256"],
+      "properties": {
+        "engine": {"const": "surf.broadcast.v1"},
+        "sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"}
+      }
+    },
+    "sample_rate_hz": {"const": 8000000},
+    "processed_samples": {"type": "integer", "minimum": 0},
+    "sample_end_exclusive": {"type": "integer", "minimum": 0},
+    "sample_seconds": {"type": "number", "minimum": 0},
+    "sample_discontinuities": {"type": "integer", "minimum": 0},
+    "live_updates_skipped": {"type": "integer", "minimum": 0, "maximum": 600},
+    "result": {"type": "object", "required": ["decode_outcome", "integrity", "note"]},
+    "receiver_health": {"type": ["object", "null"]},
+    "final_receiver_health": {"type": ["object", "null"]}
+  },
+  "oneOf": [
+    {
+      "properties": {"status": {"const": "starting"}, "sample_flow_verified": {"const": false}},
+      "not": {"required": ["finished_at"]}
+    },
+    {
+      "properties": {
+        "status": {"enum": ["listening", "stopping"]},
+        "sample_flow_verified": {"const": true},
+        "final_receiver_health": {"const": null}
+      },
+      "required": ["progress_at", "receiver_health", "result", "live_updates_skipped"],
+      "not": {"required": ["finished_at"]}
+    },
+    {
+      "properties": {"status": {"const": "completed"}, "sample_flow_verified": {"const": true}},
+      "required": ["finished_at", "final_receiver_health", "result", "live_updates_skipped"]
+    },
+    {
+      "properties": {"status": {"enum": ["failed", "cancelled"]}},
+      "required": ["finished_at"]
+    }
+  ],
+  "dependentRequired": {
+    "result": ["capture_id", "sample_rate_hz", "processed_samples", "sample_end_exclusive",
+               "sample_seconds", "sample_discontinuities", "host_utc_anchor", "decode_outcome"]
+  }
+}

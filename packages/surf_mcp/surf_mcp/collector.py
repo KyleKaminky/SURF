@@ -17,7 +17,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from surf_analysis.inspection import SYNTHETIC_KINDS
 from surf_analysis.observation_store import ObservationRepository
@@ -31,8 +31,12 @@ from surf_analysis.observations import (
 )
 from surf_analysis.sweep import MAX_DWELLS, plan_centers
 from surf_analysis.watch import FrequencyWatch
+from surf_analysis.wide_inspection import LIVE_ROW_SCHEMA
 
-from .receiver_lease import receiver_lease
+from .receiver_lease import ReceiverSession, receiver_lease
+
+if TYPE_CHECKING:
+    from .live_waterfall import LiveWaterfall
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
@@ -167,6 +171,8 @@ def capture_command(
 class CaptureReservation:
     run_id: str
     command: list[str]
+    lease_fd: int
+    preview: LiveWaterfall | None = None
 
 
 @contextmanager
@@ -178,19 +184,33 @@ def reserve_capture(
     duration_seconds: float | None,
     watch: FrequencyWatch | None = None,
     lock_path: Path | None = None,
+    *,
+    live: bool = False,
+    session: ReceiverSession | None = None,
 ) -> Iterator[CaptureReservation]:
+    if type(live) is not bool or (live and "wide_frequency_hz" not in settings):
+        raise ValueError("live preview requires a wide inspection")
     command = capture_command(binary, source, settings, duration_seconds)
-    with receiver_lease(lock_path), receiver_lock(repository.path):
+    lease = session.borrow() if session is not None else receiver_lease(lock_path)
+    with lease as lease_fd, receiver_lock(repository.path):
         run_id = repository.start_capture(
             "hackrf" if source == "hackrf-native" else source, settings, duration_seconds, watch
         )
+        preview = None
         try:
-            yield CaptureReservation(run_id, command)
+            if live:
+                from .live_waterfall import LiveWaterfall
+
+                preview = LiveWaterfall(repository, run_id)
+                command.append("--live-waterfall")
+            yield CaptureReservation(run_id, command, lease_fd, preview)
         finally:
             # Only affects a still-running row, including startup/worker exceptions.
             repository.finish_capture(
                 run_id, "failed", error="collector ended without final status"
             )
+            if preview:
+                preview.finish()
 
 
 def collect(
@@ -225,7 +245,15 @@ def collect(
         sweep_received = 0
         sweep_frames = 0
         try:
-            process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            # Keep exclusive radio ownership through the child's exit even if
+            # its MCP parent is killed before the capture deadline.
+            process = subprocess.Popen(
+                command,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                pass_fds=(reservation.lease_fd,),
+            )
             assert process.stdout is not None and process.stderr is not None
             buffers = {"stdout": bytearray(), "stderr": bytearray()}
             stop_at: float | None = None
@@ -281,7 +309,15 @@ def collect(
                                     if inspection_received:
                                         raise ValueError("duplicate inspection report")
                                     if wide_inspecting:
-                                        repository.add_wide_inspection(run_id, json.loads(line))
+                                        item = json.loads(line)
+                                        if (
+                                            reservation.preview is not None
+                                            and isinstance(item, dict)
+                                            and item.get("schema_version") == LIVE_ROW_SCHEMA
+                                        ):
+                                            reservation.preview.push(item)
+                                            continue
+                                        repository.add_wide_inspection(run_id, item)
                                     else:
                                         repository.add_inspection(run_id, json.loads(line))
                                     inspection_received = True

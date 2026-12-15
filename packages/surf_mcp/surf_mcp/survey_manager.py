@@ -1,16 +1,20 @@
 from __future__ import annotations
 
 import json
+import os
+import selectors
+import signal
 import subprocess
 import threading
 import time
 import uuid
-from contextlib import ExitStack
+from contextlib import ExitStack, suppress
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
 from surf_analysis import RfEvent, SQLiteEventRepository
+from surf_analysis.observations import MAX_LINE_BYTES, integer, number
 
 from .receiver_lease import receiver_lease
 
@@ -38,45 +42,45 @@ class SurveyManager:
     ) -> None:
         self.repository = repository
         self.repo_root = repo_root
-        self.cargo_path = cargo_path or default_cargo_path()
+        self.cargo_path = cargo_path
+        self.binary = repo_root.resolve() / "target/release/surf-rf"
         self._jobs: dict[str, SurveyJob] = {}
         self._lock = threading.Lock()
+        self._closed = False
 
     def start_survey(self, request: SurveyRequest) -> dict[str, Any]:
         validate_survey_request(request)
-        resources = ExitStack()
-        resources.enter_context(receiver_lease())
         survey_id = f"survey_{uuid.uuid4().hex[:12]}"
-        try:
-            self.repository.create_survey(
-                survey_id=survey_id,
-                start_freq_hz=request.start_freq_hz,
-                end_freq_hz=request.end_freq_hz,
-                duration_seconds=request.duration_seconds,
-            )
-        except BaseException:
-            resources.close()
-            raise
-
         stop_event = threading.Event()
-        thread = threading.Thread(
-            target=self._run_survey,
-            args=(survey_id, request, stop_event, resources),
-            daemon=True,
-        )
-        job = SurveyJob(survey_id=survey_id, request=request, thread=thread, stop_event=stop_event)
-
         with self._lock:
-            self._jobs[survey_id] = job
-
-        try:
-            thread.start()
-        except BaseException:
-            with self._lock:
-                self._jobs.pop(survey_id, None)
-            resources.close()
-            self.repository.mark_survey_failed(survey_id, "survey worker could not start")
-            raise
+            if self._closed:
+                raise RuntimeError("survey manager is closed")
+            resources = ExitStack()
+            try:
+                lease = resources.enter_context(receiver_lease())
+                if not self.cargo_path and not (
+                    self.binary.is_file() and os.access(self.binary, os.X_OK)
+                ):
+                    raise ValueError("build surf-rf --release first")
+                thread = threading.Thread(
+                    target=self._run_survey,
+                    args=(survey_id, request, stop_event, resources, lease),
+                    name="surf-legacy-survey",
+                    daemon=False,
+                )
+                self.repository.create_survey(
+                    survey_id=survey_id,
+                    start_freq_hz=request.start_freq_hz,
+                    end_freq_hz=request.end_freq_hz,
+                    duration_seconds=request.duration_seconds,
+                )
+                self._jobs[survey_id] = SurveyJob(survey_id, request, thread, stop_event)
+                thread.start()
+            except BaseException:
+                resources.close()
+                if self._jobs.pop(survey_id, None):
+                    self.repository.mark_survey_failed(survey_id, "survey worker could not start")
+                raise
         return {
             "survey_id": survey_id,
             "status": "queued",
@@ -89,16 +93,24 @@ class SurveyManager:
     def stop_survey(self, survey_id: str) -> dict[str, Any]:
         with self._lock:
             job = self._jobs.get(survey_id)
+            if job is not None:
+                job.stop_event.set()
+                return {"survey_id": survey_id, "status": "stopping"}
+        survey = self.repository.get_survey(survey_id)
+        if survey is None:
+            raise ValueError(f"unknown survey_id {survey_id!r}")
+        return {"survey_id": survey_id, "status": survey["status"]}
 
-        if job is None:
-            survey = self.repository.get_survey(survey_id)
-            if survey is None:
-                raise ValueError(f"unknown survey_id {survey_id!r}")
-            return {"survey_id": survey_id, "status": survey["status"]}
-
-        job.stop_event.set()
-        self.repository.mark_survey_stopped(survey_id)
-        return {"survey_id": survey_id, "status": "stopping"}
+    def close(self) -> None:
+        with self._lock:
+            self._closed = True
+            jobs = list(self._jobs.values())
+            for job in jobs:
+                job.stop_event.set()
+        for job in jobs:
+            job.thread.join(timeout=15)
+            if job.thread.is_alive():
+                raise RuntimeError("legacy survey shutdown exceeded its deadline")
 
     def get_status(self, survey_id: str) -> dict[str, Any]:
         survey = self.repository.get_survey(survey_id)
@@ -106,7 +118,11 @@ class SurveyManager:
             raise ValueError(f"unknown survey_id {survey_id!r}")
 
         events = self.repository.events_for_survey(survey_id)
-        now = time.time()
+        with self._lock:
+            job = self._jobs.get(survey_id)
+            if job and job.stop_event.is_set():
+                survey["status"] = "stopping"
+        now = survey.get("completed_at") or time.time()
         started_at = survey.get("started_at")
         duration_seconds = float(survey["duration_seconds"])
         elapsed_seconds = max(0.0, now - float(started_at)) if started_at else 0.0
@@ -128,48 +144,42 @@ class SurveyManager:
         request: SurveyRequest,
         stop_event: threading.Event,
         resources: ExitStack,
+        lease: int,
     ) -> None:
-        deadline = time.monotonic() + request.duration_seconds
-        last_error: str | None = None
-
+        error = None
         try:
-            centers = plan_center_frequencies(
-                request.start_freq_hz,
-                request.end_freq_hz,
-                request.sample_rate_hz,
-            )
-            self.repository.mark_survey_running(survey_id)
-            while time.monotonic() < deadline and not stop_event.is_set():
-                remaining = deadline - time.monotonic()
-                dwell_seconds = min(request.dwell_seconds, remaining)
-                if dwell_seconds <= 0:
-                    break
-
-                for center_freq_hz in centers:
-                    if time.monotonic() >= deadline or stop_event.is_set():
+            with resources:
+                centers = plan_center_frequencies(
+                    request.start_freq_hz, request.end_freq_hz, request.sample_rate_hz
+                )
+                self.repository.mark_survey_running(survey_id)
+                deadline = time.monotonic() + request.duration_seconds
+                index = 0
+                while not stop_event.is_set():
+                    start = time.monotonic()
+                    dwell = min(request.dwell_seconds, deadline - start)
+                    if dwell < 0.001:
                         break
-                    try:
-                        self._capture_dwell(
-                            survey_id=survey_id,
-                            request=request,
-                            center_freq_hz=center_freq_hz,
-                            dwell_seconds=dwell_seconds,
-                        )
-                    except RuntimeError as exc:
-                        last_error = str(exc)
+                    self._capture_dwell(
+                        survey_id, request, centers[index], dwell, stop_event, lease
+                    )
+                    # The simulator can produce a full dwell faster than real time.
+                    stop_event.wait(max(0.0, start + dwell - time.monotonic()))
+                    index = (index + 1) % len(centers)
+        except Exception as exc:
+            # Never persist child diagnostics. Partial events remain queryable.
+            error = f"legacy survey failed ({type(exc).__name__})"
 
-            survey = self.repository.get_survey(survey_id)
-            if survey and survey["status"] == "stopped":
-                return
-            if last_error and not self.repository.events_for_survey(survey_id):
-                self.repository.mark_survey_failed(survey_id, last_error)
-            else:
-                self.repository.mark_survey_completed(survey_id)
-        except Exception as exc:  # pragma: no cover - last-resort job safety.
-            self.repository.mark_survey_failed(survey_id, str(exc))
-        finally:
-            resources.close()
-            with self._lock:
+        # A terminal status means the receiver and lease have both been released.
+        with self._lock:
+            try:
+                if error:
+                    self.repository.mark_survey_failed(survey_id, error)
+                elif stop_event.is_set():
+                    self.repository.mark_survey_stopped(survey_id)
+                else:
+                    self.repository.mark_survey_completed(survey_id)
+            finally:
                 self._jobs.pop(survey_id, None)
 
     def _capture_dwell(
@@ -178,32 +188,67 @@ class SurveyManager:
         request: SurveyRequest,
         center_freq_hz: int,
         dwell_seconds: float,
+        stop_event: threading.Event,
+        lease: int,
     ) -> None:
         frames = frames_for_dwell(dwell_seconds, request.sample_rate_hz, request.fft_size)
         command = self._surf_rf_command(request, center_freq_hz, frames)
+        command.extend(["--duration-seconds", str(dwell_seconds)])
+        deadline = time.monotonic() + dwell_seconds + 2
         process = subprocess.Popen(
             command,
             cwd=self.repo_root,
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+            pass_fds=(lease,),
         )
         assert process.stdout is not None
-
-        for line in process.stdout:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                event = RfEvent.from_json(json.loads(line))
-            except (json.JSONDecodeError, TypeError, ValueError):
-                continue
-            if request.start_freq_hz <= event.frequency_hz <= request.end_freq_hz:
-                self.repository.add_event(event, survey_id=survey_id)
-
-        _, stderr = process.communicate(timeout=max(5.0, dwell_seconds + 5.0))
-        if process.returncode != 0:
-            raise RuntimeError(stderr.strip() or f"surf-rf exited with {process.returncode}")
+        pending = bytearray()
+        try:
+            with process.stdout, selectors.DefaultSelector() as selector:
+                selector.register(process.stdout, selectors.EVENT_READ)
+                while not stop_event.is_set():
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError("receiver exceeded dwell deadline")
+                    if not selector.get_map():
+                        if process.poll() is None:
+                            stop_event.wait(0.05)
+                            continue
+                        if process.returncode != 0:
+                            raise RuntimeError("receiver failed")
+                        return
+                    if not selector.select(0.05):
+                        continue
+                    chunk = os.read(process.stdout.fileno(), 4096)
+                    if not chunk:
+                        if pending:
+                            raise ValueError("truncated receiver event")
+                        selector.unregister(process.stdout)
+                        continue
+                    pending.extend(chunk)
+                    while b"\n" in pending and not stop_event.is_set():
+                        line, _, pending = pending.partition(b"\n")
+                        if len(line) > MAX_LINE_BYTES:
+                            raise ValueError("oversized receiver event")
+                        event = RfEvent.from_json(json.loads(line))
+                        if event.source != request.source:
+                            raise ValueError("receiver source changed")
+                        if request.start_freq_hz <= event.frequency_hz <= request.end_freq_hz:
+                            self.repository.add_event(event, survey_id=survey_id)
+                    if len(pending) > MAX_LINE_BYTES:
+                        raise ValueError("oversized receiver event")
+        finally:
+            # A CLI dwell owns its own process group, including hackrf_transfer.
+            if process.returncode != 0:
+                with suppress(ProcessLookupError):
+                    os.killpg(process.pid, signal.SIGINT)
+                with suppress(subprocess.TimeoutExpired):
+                    process.wait(timeout=1)
+                with suppress(ProcessLookupError):
+                    os.killpg(process.pid, signal.SIGKILL)
+                process.wait(timeout=2)
 
     def _surf_rf_command(
         self,
@@ -211,28 +256,29 @@ class SurveyManager:
         center_freq_hz: int,
         frames: int,
     ) -> list[str]:
-        command = [
-            self.cargo_path,
-            "run",
-            "-p",
-            "surf-rf",
-            "--quiet",
-            "--",
-            "--source",
-            request.source,
-            "--center-freq-hz",
-            str(center_freq_hz),
-            "--sample-rate-hz",
-            str(request.sample_rate_hz),
-            "--fft-size",
-            str(request.fft_size),
-            "--burst-threshold-db",
-            str(request.burst_threshold_db),
-            "--dc-suppression-bins",
-            str(request.dc_suppression_bins),
-            "--frames",
-            str(frames),
-        ]
+        command = (
+            [self.cargo_path, "run", "-p", "surf-rf", "--quiet", "--"]
+            if self.cargo_path
+            else [str(self.binary)]
+        )
+        command.extend(
+            [
+                "--source",
+                request.source,
+                "--center-freq-hz",
+                str(center_freq_hz),
+                "--sample-rate-hz",
+                str(request.sample_rate_hz),
+                "--fft-size",
+                str(request.fft_size),
+                "--burst-threshold-db",
+                str(request.burst_threshold_db),
+                "--dc-suppression-bins",
+                str(request.dc_suppression_bins),
+                "--frames",
+                str(frames),
+            ]
+        )
         if request.source == "hackrf":
             command.extend(["--hackrf-transfer-path", request.hackrf_transfer_path])
         return command
@@ -254,6 +300,7 @@ class SurveyJob:
 
 
 def plan_center_frequencies(start_freq_hz: int, end_freq_hz: int, sample_rate_hz: int) -> list[int]:
+    integer(sample_rate_hz, "sample_rate_hz", 2_000_000, 20_000_000)
     span_hz = end_freq_hz - start_freq_hz
     if span_hz <= sample_rate_hz:
         return [(start_freq_hz + end_freq_hz) // 2]
@@ -280,24 +327,15 @@ def frames_for_dwell(dwell_seconds: float, sample_rate_hz: int, fft_size: int) -
 
 
 def validate_survey_request(request: SurveyRequest) -> None:
-    if request.start_freq_hz <= 0:
-        raise ValueError("start_freq_hz must be positive")
-    if request.end_freq_hz <= request.start_freq_hz:
-        raise ValueError("end_freq_hz must be greater than start_freq_hz")
-    if request.duration_seconds <= 0:
-        raise ValueError("duration_seconds must be positive")
-    if request.source not in {"hackrf", "simulated"}:
+    integer(request.start_freq_hz, "start_freq_hz", 1, 6_000_000_000)
+    integer(request.end_freq_hz, "end_freq_hz", request.start_freq_hz + 1, 6_000_000_000)
+    number(request.duration_seconds, "duration_seconds", 0.1, 1800)
+    if request.source not in ("hackrf", "simulated"):
         raise ValueError("source must be 'hackrf' or 'simulated'")
-    if request.sample_rate_hz <= 0:
-        raise ValueError("sample_rate_hz must be positive")
-    if request.fft_size <= 0:
-        raise ValueError("fft_size must be positive")
-    if request.dwell_seconds <= 0:
-        raise ValueError("dwell_seconds must be positive")
-
-
-def default_cargo_path() -> str:
-    user_cargo = Path.home() / ".cargo" / "bin" / "cargo"
-    if user_cargo.exists():
-        return str(user_cargo)
-    return "cargo"
+    integer(request.sample_rate_hz, "sample_rate_hz", 2_000_000, 20_000_000)
+    fft_size = integer(request.fft_size, "fft_size", 128, 65536)
+    if fft_size & (fft_size - 1):
+        raise ValueError("fft_size must be a power of two")
+    number(request.dwell_seconds, "dwell_seconds", 0.1, 10)
+    number(request.burst_threshold_db, "burst_threshold_db", 0.001, 200)
+    integer(request.dc_suppression_bins, "dc_suppression_bins", 0, fft_size // 2 - 1)

@@ -1,31 +1,26 @@
-# SURF MCP Server
+# SURF MCP server
 
-This package will expose SURF structured data to LLM clients.
+Use the [workspace setup](../../README.md#get-started) so the stdio server
+can locate its matching Rust receiver, optional decoder and local history.
+Run `uv run --frozen surf-mcp` from the checkout. See the
+[client configuration](../../docs/observation-service.md#connect-a-chat-client)
+and [demo prompts](../../docs/demo.md).
 
-Initial tools:
+For [automatic investigations](../../docs/investigations.md) call
+`check_receiver`, `start_investigation` and `get_investigation`. Use
+`until_preview=true` to catch a live waterfall and `decode=true` on
+start only when the user requests decoding.
 
-- `list_recent_events(limit)`
-- `get_band_summary(band)`
-- `get_device_clusters()`
-- `start_survey(start_freq_hz, end_freq_hz, duration_minutes)`
-- `get_survey_status(survey_id)`
-- `get_survey_results(survey_id)`
-- `stop_survey(survey_id)`
-- `list_surveys(limit)`
+For a first survey use `check_receiver`, `start_native_sweep`,
+`wait_for_capture` and `export_native_sweep_report`. For a waterfall use
+`start_wide_inspection(live=true, ...)`, link `live_report_path` during
+capture, wait for completion and call `export_inspection_report`. For a
+narrow band with decoding, use `start_discovery`, `get_decode_probe` and
+`export_discovery_report`. [Broadcast decoders](../../docs/broadcast.md#live-metadata)
+can return a local stream of timed updates. [Skills](../../docs/skills.md)
+consume these snapshots outside the server. Check [history](../../docs/history.md)
+to reuse existing runs. The report path refers to the server host.
+The legacy frame-event tools use a separate database.
 
-The MCP server must only expose structured RF events and summaries. It must not expose raw IQ samples, files, buffers, or spectrogram matrices.
-
-## Survey Flow
-
-`start_survey` starts a background job and returns quickly with a `survey_id`. The LLM should poll
-`get_survey_status` while the job runs, then call `get_survey_results`.
-
-Results include:
-
-- survey metadata and status
-- event count
-- active signal observations
-- simple device-like clusters
-
-For MVP scanning, the Python survey manager steps across center frequencies and launches the Rust
-`surf-rf` event generator for short dwells. Rust still owns raw IQ and emits only structured events.
+The server accepts structured metadata and approved aggregate diagnostics.
+Raw IQ never enters Python or MCP.

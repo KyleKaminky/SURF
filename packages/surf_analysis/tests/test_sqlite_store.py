@@ -32,4 +32,3 @@ def test_persists_survey_events_and_summarizes_results(tmp_path: Path) -> None:
     assert results["event_count"] == 2
     assert results["active_signals"][0]["burst_count"] == 2
     assert results["active_signals"][0]["center_frequency_hz"] == 433_105_000
-

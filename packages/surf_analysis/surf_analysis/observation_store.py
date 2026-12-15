@@ -23,8 +23,14 @@ from .observations import (
     validate_observation,
     validate_summary,
 )
-from .sweep import MAX_RETAINED_DWELLS, plan_centers, validate_sweep_dwell
-from .watch import FrequencyWatch
+from .sweep import (
+    MAX_RETAINED_DWELLS,
+    covered_fraction,
+    dwell_coverage_bands,
+    plan_centers,
+    validate_sweep_dwell,
+)
+from .watch import FrequencyWatch, freeze_baseline
 from .wide_inspection import validate_wide_inspection
 
 DB_BUDGET_BYTES = 64 * 1024 * 1024
@@ -36,7 +42,7 @@ MAX_ALERTS = 1000
 class Retention:
     max_observations: int = 10_000
     max_captures: int = 100
-    max_age_seconds: float = 86400
+    max_age_seconds: float = 7 * 24 * 3600
 
     def __post_init__(self) -> None:
         integer(self.max_observations, "max_observations", 1, 100_000)
@@ -228,6 +234,16 @@ class ObservationRepository:
         now = self.clock()
         with self._connection() as db:
             # The collector must hold the database's process lock before startup.
+            if watch is not None:
+                rule = asdict(watch)
+                if watch.baseline_run_id is None:
+                    del rule["baseline_run_id"]
+                else:
+                    if set(settings) != allowed:
+                        raise ValueError("baseline requires a fixed monitoring watch")
+                    # Prune and snapshot before the new capture can evict its baseline.
+                    self._prune(db, now)
+                    rule.update(freeze_baseline(db, watch, source, settings))
             db.execute(
                 "UPDATE captures SET status='interrupted', finished_at=? WHERE status='running'",
                 (now,),
@@ -240,7 +256,7 @@ class ObservationRepository:
             if watch is not None:
                 db.execute(
                     "INSERT INTO watches VALUES(?,?,?,NULL)",
-                    (uuid.uuid4().hex, run_id, json.dumps(asdict(watch))),
+                    (uuid.uuid4().hex, run_id, json.dumps(rule)),
                 )
             self._prune(db, now)
         return run_id
@@ -350,6 +366,14 @@ class ObservationRepository:
             "Use session health; a failed or unfinished capture is not validated evidence.",
         }
 
+    def bind_wide_preview(self, run_id: str, capture_id: str, source: str) -> None:
+        """Mark sample flow on the first validated row. No preview data goes into SQLite."""
+        with self._connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            run = self._bind(db, run_id, identifier(capture_id))
+            if run["source"] != source or "wide_frequency_hz" not in json.loads(run["settings"]):
+                raise ValueError("waterfall disagrees with capture settings")
+
     def add_wide_inspection(self, run_id: str, payload: Any) -> None:
         data = validate_wide_inspection(payload)
         with self._connection() as db:
@@ -363,7 +387,7 @@ class ObservationRepository:
                 or settings.get("sample_rate_hz") != 8_000_000
                 or settings.get("fft_size") != 4096
                 or (
-                    data["schema_version"] in ("surf.wide_inspection.v2", "surf.wide_inspection.v3")
+                    "tuner_frequency_hz" in data
                     and settings.get("center_freq_hz") != data["tuner_frequency_hz"]
                 )
             ):
@@ -460,6 +484,100 @@ class ObservationRepository:
             ),
         }
 
+    def list_recent_sweeps(
+        self, limit: int = 10, source: str | None = None, finished_only: bool = False
+    ) -> dict[str, Any]:
+        return self._list_captures("sweeps", limit, source, finished_only)
+
+    def list_recent_inspections(
+        self, limit: int = 10, source: str | None = None, finished_only: bool = False
+    ) -> dict[str, Any]:
+        return self._list_captures("inspections", limit, source, finished_only)
+
+    def _list_captures(
+        self, kind: str, limit: int, source: str | None, finished_only: bool
+    ) -> dict[str, Any]:
+        integer(limit, "limit", 1, 50)
+        if source not in (None, "hackrf", "simulated"):
+            raise ValueError("invalid receiver source")
+        captures = []
+        with self._connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            now = self.clock()
+            self._prune(db, now)
+            rows = db.execute(
+                "SELECT run_id,source,settings,status,started_at,finished_at,heartbeat,"
+                "duration_seconds FROM captures WHERE (? IS NULL OR source=?) "
+                "AND (NOT ? OR status<>'running') ORDER BY started_at DESC,rowid DESC",
+                (source, source, finished_only),
+            )
+            for row in rows:
+                settings = json.loads(row["settings"])
+                if kind == "sweeps" and "sweep_start_hz" in settings:
+                    details = {
+                        "start_freq_hz": settings["sweep_start_hz"],
+                        "end_freq_hz": settings["sweep_end_hz"],
+                        "adaptive": "sweep_scan_seconds" in settings,
+                        "sample_rate_hz": settings["sample_rate_hz"],
+                        "fft_size": settings["fft_size"],
+                        "sweep_dwell_seconds": settings["sweep_dwell_seconds"],
+                    }
+                elif kind == "inspections" and "wide_frequency_hz" in settings:
+                    details = {
+                        "frequency_hz": settings["wide_frequency_hz"],
+                        "span_hz": settings["wide_span_hz"],
+                        "kind": "wide",
+                    }
+                elif kind == "inspections" and "inspect_frequency_hz" in settings:
+                    details = {
+                        "frequency_hz": settings["inspect_frequency_hz"],
+                        "channel_bandwidth_hz": settings["inspect_bandwidth_hz"],
+                        "kind": "narrow",
+                    }
+                else:
+                    continue
+                status = row["status"]
+                if status == "running" and not 0 <= now - row["heartbeat"] <= FRESH_SECONDS:
+                    status = "stale"
+                captures.append(
+                    {
+                        "run_id": row["run_id"],
+                        "source": row["source"],
+                        "status": status,
+                        "started_at": row["started_at"],
+                        "finished_at": row["finished_at"],
+                        "duration_seconds": row["duration_seconds"],
+                        **details,
+                    }
+                )
+                if len(captures) == limit:
+                    break
+        return {kind: captures, "max_age_seconds": self.retention.max_age_seconds}
+
+    def finished_sweep(self, run_id: str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        """Read the terminal session and its bounded dwell history in one snapshot."""
+        identifier(run_id)
+        with self._connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            self._prune(db, self.clock())
+            row = db.execute("SELECT * FROM captures WHERE run_id=?", (run_id,)).fetchone()
+            if row is None:
+                raise ValueError("unknown or expired survey")
+            session = dict(row)
+            session["settings"] = json.loads(session["settings"])
+            if "sweep_start_hz" not in session["settings"]:
+                raise ValueError("session is not a native sweep")
+            if session["status"] == "running":
+                raise ValueError("survey is still running or stale; check get_native_sweep_status")
+            session["summary"] = json.loads(session["summary"]) if session["summary"] else None
+            dwells = [
+                json.loads(dwell[0])
+                for dwell in db.execute(
+                    "SELECT payload FROM sweep_dwells WHERE run_id=? ORDER BY sequence", (run_id,)
+                )
+            ]
+        return session, dwells
+
     def sweep_dwells(self, run_id: str, limit: int = 20, offset: int = 0) -> dict[str, Any]:
         integer(limit, "limit", 1, 50)
         integer(offset, "offset", 0, MAX_RETAINED_DWELLS)
@@ -519,10 +637,7 @@ class ObservationRepository:
                             None,
                         )
                         wide_followups.append({"target_id": match, **wide})
-            center = dwell["center_freq_hz"]
-            low, high = dwell["usable_start_hz"], dwell["usable_end_hz"]
-            guard = dwell["dc_exclusion_hz"]
-            intervals.extend(((low, min(high, center - guard)), (max(low, center + guard), high)))
+            intervals.extend(dwell_coverage_bands(dwell))
             for candidate in dwell["candidates"]:
                 key = candidate["frequency_hz"] // 50_000
                 group = groups.setdefault(
@@ -543,9 +658,15 @@ class ObservationRepository:
                     group["dwell_hits"] += 1
                     group["_last_sequence"] = dwell["sequence"]
                 group["track_count"] += 1
-                group["peak_power_dbfs"] = max(
-                    group["peak_power_dbfs"], candidate["peak_power_dbfs"]
-                )
+                if (
+                    group["track_count"] == 1
+                    or candidate["peak_power_dbfs"] > group["peak_power_dbfs"]
+                ):
+                    group["peak_power_dbfs"] = candidate["peak_power_dbfs"]
+                    group["strongest_track_frequency_hz"] = candidate["frequency_hz"]
+                    group["strongest_episode_id"] = (
+                        f"dwell:{dwell['sequence']}:track:{candidate['observation_id']}"
+                    )
                 group["first_seen"] = min(group["first_seen"], candidate["first_seen"])
                 group["last_seen"] = max(group["last_seen"], candidate["last_seen"])
                 group["max_detected_time_ms"] = max(
@@ -554,15 +675,6 @@ class ObservationRepository:
                 group["max_mean_bandwidth_hz"] = max(
                     group["max_mean_bandwidth_hz"], candidate["mean_bandwidth_hz"]
                 )
-        covered = 0
-        right = 0
-        for low, high in sorted((a, b) for a, b in intervals if a < b):
-            if low >= right:
-                covered += high - low
-                right = high
-            elif high > right:
-                covered += high - right
-                right = high
         candidates = sorted(
             groups.values(), key=lambda g: (-g["dwell_hits"], -g["peak_power_dbfs"])
         )
@@ -582,6 +694,10 @@ class ObservationRepository:
             health_caveats.append("host_queue_drops")
         if summary.get("sample_discontinuities", 0) > 0:
             health_caveats.append("sample_discontinuities")
+        if not summary and status["session"]["status"] not in ("running", "stale"):
+            health_caveats.append("final_health_unavailable")
+        if receiver.get("invalid_transfers", 0) > 0:
+            health_caveats.append("invalid_transfers")
         if summary.get("output_incomplete", False):
             health_caveats.append("output_incomplete")
         if target_capacity_rejections > 0:
@@ -600,8 +716,8 @@ class ObservationRepository:
             "wide_followup_count": len(wide_followups),
             "wide_followups": wide_followups[:8],
             "wide_followups_has_more": len(wide_followups) > 8,
-            "covered_fraction_ever": round(
-                covered / (settings["sweep_end_hz"] - settings["sweep_start_hz"]), 6
+            "covered_fraction_ever": covered_fraction(
+                intervals, settings["sweep_start_hz"], settings["sweep_end_hz"]
             ),
             "candidate_group_count": len(candidates),
             "candidate_groups": candidates[:50],
@@ -644,10 +760,7 @@ class ObservationRepository:
                 retained_history_complete = False
             else:
                 report = json.loads(row[0])
-                if report["schema_version"] not in (
-                    "surf.wide_inspection.v2",
-                    "surf.wide_inspection.v3",
-                ):
+                if "tuner_frequency_hz" not in report:
                     analysis_status = "legacy_unsupported"
                     retained_history_complete = False
                 else:
@@ -766,6 +879,9 @@ class ObservationRepository:
             abs(data["frequency_hz"] - rule["frequency_hz"]) > rule["tolerance_hz"]
             or data["peak_power_dbfs"] < rule["min_peak_power_dbfs"]
             or data["detected_time_ms"] < rule["min_detected_ms"]
+            or any(
+                lo <= data["frequency_hz"] <= hi for lo, hi in rule.get("excluded_ranges_hz", ())
+            )
         ):
             return
         if (
@@ -804,6 +920,31 @@ class ObservationRepository:
             ).fetchone()
         # Losing session metadata must stop the receiver, not create an unmanaged capture.
         return row is None or bool(row[0])
+
+    def next_alert(self, run_id: str, after_alert_id: str | None = None) -> dict[str, Any] | None:
+        """Read in insertion order. An expired cursor must never replay an old match."""
+        identifier(run_id)
+        with self._connection() as db:
+            db.execute("BEGIN")
+            cutoff = self.clock() - self.retention.max_age_seconds
+            cursor = 0
+            if after_alert_id is not None:
+                row = db.execute(
+                    "SELECT a.rowid FROM watch_alerts a JOIN watches w USING(watch_id) "
+                    "WHERE w.run_id=? AND a.alert_id=? AND a.created_at>=?",
+                    (run_id, identifier(after_alert_id), cutoff),
+                ).fetchone()
+                if row is None:
+                    raise ValueError("unknown or expired watch cursor; check list_watch_alerts")
+                cursor = row[0]
+            row = db.execute(
+                "SELECT a.* FROM watch_alerts a JOIN watches w USING(watch_id) "
+                "WHERE w.run_id=? AND a.rowid>? AND a.created_at>=? ORDER BY a.rowid LIMIT 1",
+                (run_id, cursor, cutoff),
+            ).fetchone()
+        if row is None:
+            return None
+        return {**dict(row), "run_id": run_id, "observation": json.loads(row["observation"])}
 
     def list_alerts(self, limit: int = 50, run_id: str | None = None) -> dict[str, Any]:
         integer(limit, "limit", 1, 200)
@@ -853,6 +994,9 @@ class ObservationRepository:
             self._prune(db, self.clock())
 
     def _prune(self, db: sqlite3.Connection, now: float) -> None:
+        # Count and delete from the same snapshot, even for read-side pruning.
+        if not db.in_transaction:
+            db.execute("BEGIN IMMEDIATE")
         cutoff = now - self.retention.max_age_seconds
         before = db.execute("SELECT COUNT(*) FROM observations").fetchone()[0]
         old_captures = db.execute("SELECT COUNT(*) FROM captures").fetchone()[0]
@@ -928,6 +1072,20 @@ class ObservationRepository:
             if data["error"] == UNSUPPORTED_METADATA_SCHEMA_ERROR
             else None
         )
+        if data["status"] == "failed" and data["failure"] is None:
+            if data["summary"] is None:
+                data["failure"] = {
+                    "code": "final_health_unavailable",
+                    "message": "Capture failed without a usable final receiver summary. "
+                    "Retained activity may be partial. Loss and final coverage are unknown.",
+                    "next_step": "Check receiver readiness and the receiver build before retrying.",
+                }
+            else:
+                data["failure"] = {
+                    "code": "capture_failed",
+                    "message": "Capture or output validation failed. Results may be partial.",
+                    "next_step": "Review the receiver summary and check readiness before retrying.",
+                }
         data["watch"] = (
             {"watch_id": watch["watch_id"], **json.loads(watch["rule"])}
             if watch is not None

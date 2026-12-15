@@ -18,6 +18,7 @@ from surf_analysis.sweep import plan_centers
 from surf_analysis.watch import FrequencyWatch
 
 from .collector import REPO_ROOT, CaptureReservation, collect, observation_db_path, reserve_capture
+from .receiver_lease import ReceiverSession
 from .receiver_readiness import ReceiverSource, check_receiver
 
 MAX_MONITOR_SECONDS = 3600
@@ -29,7 +30,10 @@ class ReceiverController:
         repository: ObservationRepository,
         binary: Path | None = None,
         lock_path: Path | None = None,
+        *,
+        session: ReceiverSession | None = None,
     ) -> None:
+        self.session = session
         self.repository = repository
         self.binary = binary or REPO_ROOT / "target/release/surf-rf"
         self.lock_path = lock_path
@@ -93,7 +97,10 @@ class ReceiverController:
         duration_seconds: float = 1200,
         source: str = "hackrf-native",
     ) -> dict[str, Any]:
-        offset = 500_000 if rule.frequency_hz <= 5_999_500_000 else -500_000
+        # The simulator emits a known tone 55 kHz below its center. Align narrow
+        # simulated watches with it, without moving the DC mask into the rule.
+        distance = 55_000 if source == "simulated" and rule.tolerance_hz < 30_000 else 500_000
+        offset = distance if rule.frequency_hz <= 6_000_000_000 - distance else -distance
         return self.start_monitoring(
             rule.frequency_hz + offset, duration_seconds, source, watch=rule
         )
@@ -124,6 +131,8 @@ class ReceiverController:
         span_hz: int = 200_000,
         source: str = "hackrf-native",
         tuning_offset_hz: int | None = None,
+        *,
+        live: bool = False,
     ) -> dict[str, Any]:
         integer(frequency_hz, "frequency_hz", 1_000_000, 6_000_000_000)
         integer(span_hz, "span_hz", 100_000, 200_000)
@@ -149,7 +158,7 @@ class ReceiverController:
             wide_frequency_hz=frequency_hz,
             wide_span_hz=span_hz,
         )
-        return self._start_capture(settings, duration_seconds, source, None)
+        return self._start_capture(settings, duration_seconds, source, None, live=live)
 
     def start_native_sweep(
         self,
@@ -225,6 +234,8 @@ class ReceiverController:
         duration_seconds: float,
         source: str,
         watch: FrequencyWatch | None,
+        *,
+        live: bool = False,
     ) -> dict[str, Any]:
         with self._mutex:
             if self._closed:
@@ -242,6 +253,8 @@ class ReceiverController:
                         duration_seconds,
                         watch,
                         self.lock_path,
+                        live=live,
+                        session=self.session,
                     )
                 )
                 stop = threading.Event()
@@ -256,7 +269,10 @@ class ReceiverController:
             except BaseException:
                 resources.close()
                 raise
-        return self.repository.receiver_status(reservation.run_id)
+        result = self.repository.receiver_status(reservation.run_id)
+        if reservation.preview is not None:
+            result["live_report_path"] = str(reservation.preview.path)
+        return result
 
     def _run(
         self,
@@ -293,6 +309,15 @@ class ReceiverController:
     def status(self, run_id: str | None = None) -> dict[str, Any]:
         return self.repository.receiver_status(run_id)
 
+    def wait(self, timeout: float) -> bool:
+        """Wait for this capture to finish flushing its metadata and release its lease."""
+        with self._mutex:
+            thread = self._thread
+        if thread is None:
+            return True
+        thread.join(timeout)
+        return not thread.is_alive()
+
     def close(self) -> None:
         with self._mutex:
             self._closed = True
@@ -313,6 +338,7 @@ def main() -> None:
     parser.add_argument("--min-peak-power-dbfs", type=float, default=-60)
     parser.add_argument("--min-detected-ms", type=float, default=5)
     parser.add_argument("--cooldown-seconds", type=float, default=10)
+    parser.add_argument("--baseline-run-id", help="Exclude tracks from a completed fixed run")
     parser.add_argument("--db", type=Path, default=observation_db_path())
     parser.add_argument("--rf-binary", type=Path, default=REPO_ROOT / "target/release/surf-rf")
     args = parser.parse_args()
@@ -327,6 +353,7 @@ def main() -> None:
             args.min_peak_power_dbfs,
             args.min_detected_ms,
             args.cooldown_seconds,
+            baseline_run_id=args.baseline_run_id,
         )
         controller = ReceiverController(ObservationRepository(args.db), args.rf_binary)
         run = controller.start_frequency_watch(rule, args.duration_seconds, args.source)
@@ -348,6 +375,8 @@ def main() -> None:
         if result["status"] == "failed":
             raise SystemExit(1)
     except (ValueError, RuntimeError, OSError, sqlite3.Error) as exc:
+        if isinstance(exc, ValueError) and str(exc).startswith("baseline "):
+            parser.exit(1, f"{exc}\n")
         # Preserve the same metadata-only diagnostic boundary as the collector.
         parser.exit(
             1, f"watch failed ({type(exc).__name__}); check receiver ownership and settings\n"

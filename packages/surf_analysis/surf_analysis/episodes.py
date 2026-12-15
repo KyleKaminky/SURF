@@ -27,14 +27,19 @@ def _active_windows(bins: list[int]) -> list[tuple[int, int]]:
 def wide_episodes(report: dict[str, Any]) -> list[dict[str, Any]]:
     """Map wide windows to one schema without claiming component identity."""
     version = report["schema_version"]
-    if version not in ("surf.wide_inspection.v2", "surf.wide_inspection.v3"):
+    if version not in (
+        "surf.wide_inspection.v2",
+        "surf.wide_inspection.v3",
+        "surf.wide_inspection.v4",
+    ):
         return []
+    has_episode_evidence = version != "surf.wide_inspection.v2"
     bins = report["activity_bins"]
     bin_seconds = (report["ended_at"] - report["started_at"]) / WIDE_TIME_BINS
     episodes: list[dict[str, Any]] = []
     windows: list[dict[str, Any]] = (
         report["episode_windows"]
-        if version == "surf.wide_inspection.v3"
+        if has_episode_evidence
         else [
             {
                 "activity_bin_start": first,
@@ -56,7 +61,7 @@ def wide_episodes(report: dict[str, Any]) -> list[dict[str, Any]]:
         ]
         if not selected:
             continue
-        if version == "surf.wide_inspection.v3":
+        if has_episode_evidence:
             dominant_index = max(selected, key=lambda index: window["component_frame_hits"][index])
             hits_by_frequency = {
                 report["components"][index]["frequency_hz"]: window["component_frame_hits"][index]
@@ -191,9 +196,12 @@ def sweep_episodes(
                 "power_basis": "track_peak_bin",
                 "modulation_guess": modulation["modulation_guess"] if modulation else "UNKNOWN",
                 "classification_basis": (
-                    "episode_windows" if modulation["modulation_guess"] != "UNKNOWN"
+                    "episode_windows"
+                    if modulation["modulation_guess"] != "UNKNOWN"
                     else "episode_windows_abstained"
-                ) if modulation else "not_episode_specific",
+                )
+                if modulation
+                else "not_episode_specific",
                 "timing_basis": "sample_timestamps",
                 "time_resolution_ms": frame_ms,
                 "segmentation_resolution_ms": None,

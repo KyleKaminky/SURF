@@ -51,7 +51,7 @@ def test_watch_completes_and_stores_one_alert(controller: ReceiverController) ->
     )
     result = wait_status(controller, run["run_id"])
     assert result["status"] == "completed"
-    assert result["settings"]["center_freq_hz"] == 304500000
+    assert result["settings"]["center_freq_hz"] == 304055000
     assert result["duration_seconds"] == 0.15
     alerts = controller.repository.list_alerts(run_id=run["run_id"])["alerts"]
     assert len(alerts) == 1
@@ -121,7 +121,13 @@ def test_failures_are_not_silence(
 ) -> None:
     monkeypatch.setenv("SURF_FIXTURE_MODE", mode)
     run = controller.start_monitoring(304500000, 1, "simulated")
-    assert wait_status(controller, run["run_id"])["status"] == "failed"
+    result = wait_status(controller, run["run_id"])
+    assert result["status"] == "failed"
+    assert result["failure"]["code"] == "final_health_unavailable"
+    if mode == "disconnect":
+        assert result["sample_flow_verified"]
+        assert result["summary"] is None
+        assert controller.repository.recent()["observations"][0]["capture_status"] == "failed"
     controller.close()
     with receiver_lease():
         pass
@@ -179,19 +185,8 @@ def test_real_rust_observations_trigger_watch(tmp_path: Path) -> None:
         pytest.skip("build surf-rf --release to run the Rust watch integration test")
     controller = ReceiverController(ObservationRepository(tmp_path / "obs.db"), binary)
     try:
-        # The Rust fixture emits tones +/-55 kHz around center. This rule is
-        # outside the DC mask and intentionally targets known synthetic evidence.
-        run = controller.start_monitoring(
-            304500000,
-            0.2,
-            "simulated",
-            watch=FrequencyWatch(
-                304445000,
-                tolerance_hz=10000,
-                min_peak_power_dbfs=-100,
-                min_detected_ms=0.1,
-            ),
-        )
+        # The public watch path must be able to deliver the seeded tone.
+        run = controller.start_frequency_watch(FrequencyWatch(304445000), 0.3, "simulated")
         assert wait_status(controller, run["run_id"])["status"] == "completed"
         alerts = controller.repository.list_alerts(run_id=run["run_id"])["alerts"]
         assert alerts
@@ -302,6 +297,18 @@ def test_mcp_start_watch_query_stop_and_disconnect_cleanup(
                             break
                         await asyncio.sleep(0.02)
                     assert len(alerts["alerts"]) == 1
+                    match = await call("wait_for_capture", {"run_id": run["run_id"]})
+                    assert match["event"] == "watch_match"
+                    cursor = match["alert"]["alert_id"]
+                    assert cursor == alerts["alerts"][0]["alert_id"]
+                    assert match["alert"]["observation"]["source"] == "simulated"
+                    arguments = {"run_id": run["run_id"], "after_alert_id": cursor}
+                    unchanged = await call("wait_for_capture", arguments | {"timeout_seconds": 0.1})
+                    assert unchanged["event"] == "timeout"
+                    expired = await client.call_tool(
+                        "wait_for_capture", arguments | {"after_alert_id": "missing"}
+                    )
+                    assert expired.isError
                     await call("stop_monitoring", {"run_id": run["run_id"]})
                     for _ in range(100):
                         status = await call("get_monitoring_status", {"run_id": run["run_id"]})
@@ -309,6 +316,7 @@ def test_mcp_start_watch_query_stop_and_disconnect_cleanup(
                             break
                         await asyncio.sleep(0.02)
                     assert status["status"] == "cancelled"
+                    assert (await call("wait_for_capture", arguments))["event"] == "cancelled"
                     await asyncio.sleep(0.05)
                     # Leave another session running: closing MCP stdin must stop it.
                     second = await call(

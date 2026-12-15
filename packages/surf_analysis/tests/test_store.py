@@ -27,4 +27,3 @@ def test_clusters_nearby_events() -> None:
     assert len(clusters) == 2
     assert clusters[0]["event_count"] == 2
     assert clusters[0]["label"] == "likely_433MHz_ook_device"
-

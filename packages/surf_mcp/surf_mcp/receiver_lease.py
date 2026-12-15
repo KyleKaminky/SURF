@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import fcntl
 import os
+import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -31,3 +32,20 @@ def receiver_lease(path: Path | None = None) -> Iterator[int]:
         # Closing the last reference releases flock. A probe can inherit the
         # descriptor to keep ownership until it exits even if reaping is delayed.
         yield handle.fileno()
+
+
+class ReceiverSession:
+    """Lend a held descriptor to one child capture at a time within a workflow."""
+
+    def __init__(self, descriptor: int) -> None:
+        self._descriptor = descriptor
+        self._stage = threading.Lock()
+
+    @contextmanager
+    def borrow(self) -> Iterator[int]:
+        if not self._stage.acquire(blocking=False):
+            raise ReceiverBusyError("receiver busy: a workflow stage is still active")
+        try:
+            yield self._descriptor
+        finally:
+            self._stage.release()

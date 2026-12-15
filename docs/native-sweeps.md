@@ -12,7 +12,10 @@ start_native_sweep(start_freq_hz=300000000, end_freq_hz=450000000,
                    duration_seconds=1200, dwell_seconds=2,
                    source="hackrf-native", sample_rate_hz=8000000)
 get_native_sweep_status(run_id)
+wait_for_capture(run_id, timeout_seconds=25)
 get_native_sweep_results(run_id)
+export_native_sweep_report(run_id)
+list_recent_sweeps(limit=5, source="hackrf-native", finished_only=true)
 list_native_sweep_dwells(run_id, limit=20, offset=0)
 stop_native_sweep(run_id)
 ```
@@ -36,6 +39,57 @@ The controller returns a `run_id` immediately. Poll until `completed`,
 run ID can be queried later within observation retention. On cancellation or
 failure, already completed healthy dwells remain visible, but the session
 status must be reported with them.
+
+## Try the Survey Workflow
+
+From a fresh checkout, install the Python workspace and build the receiver.
+
+```sh
+uv sync --frozen --dev
+cargo build --release --locked -p surf-rf
+```
+
+Use the [chat client setup](observation-service.md#connect-a-chat-client) to
+connect to this checkout. If it is already configured, restart the SURF MCP
+server so the client loads the current tools. Verify that `get_runtime_info`
+shows the intended checkout and that `list_recent_sweeps` and
+`export_native_sweep_report` are available.
+
+1. Connect the HackRF and ask chat to check it with `check_receiver`. Once
+   ready, ask “Survey 303 to 305 MHz for 60 seconds with one-second dwells
+   at 8 MS/s on my HackRF. Wait for the sweep to finish, summarize where it
+   listened and what it detected, and export the survey report.”
+2. Open the absolute HTML path returned by `export_native_sweep_report` in a
+   browser on the SURF host. On macOS, run `open` followed by the quoted path.
+   Check the live/simulated label, status, band, elapsed time, healthy dwell
+   count, and plot. Teal marks healthy coverage and gray marks gaps. Orange
+   points mark detections at their approximate first-seen times. A healthy survey may
+   have no confirmed detections.
+3. Open a fresh chat with the same server and database. Ask “Find my most
+   recent finished live SURF survey and reopen its report.” Expect the same
+   run, coverage, and report path. The agent can find it using
+   `list_recent_sweeps(limit=1, source="hackrf-native", finished_only=true)`.
+
+For a hardware-free rehearsal, request a three-second simulated sweep over the
+same band, export its report, and reopen the latest finished simulated survey.
+The report should identify simulation in both views.
+
+The database retains surveys subject to its age and row limits. Reports are
+written on request to `sweep-reports/` beside the observation database, which
+defaults to `.surf/sweep-reports/`. They are standalone HTML files built from
+the same retained metadata each time. Identical exports reuse a path. A
+different retained snapshot gets its own file, and exported files remain
+available after the database prunes a run.
+
+### December 14 rehearsal
+
+Through connected chat the HackRF completed 39 of 39 healthy dwells over
+303–305 MHz in 60 seconds, visiting the full band intermittently. Two
+25-second hardware surveys of 88–108 MHz had 16 and 17 healthy dwells
+respectively. A fresh chat found those surveys by band, compared 19 recurring
+50 kHz groups and reported nine inconclusive groups due to detection limits.
+It also reopened a separate eight-second waterfall centered on 97.3 MHz.
+The clean checkout rehearsal used a simulated receiver through MCP stdio.
 
 ## Simulated Chat Walkthrough
 
@@ -217,8 +271,10 @@ queue drops, no sample discontinuities, and no invalid transfers count toward
 **healthy** dwells at least once; it is never a claim of continuous coverage or
 silence. Host drop accounting does not measure every possible RF/front-end loss.
 
-Candidate groups in `get_native_sweep_results` are 50 kHz frequency buckets,
-not devices. The result caps output at 50 groups, while
+Each candidate group in `get_native_sweep_results` spans 50 kHz. Multiple
+signals may fall in the same group. Use `strongest_track_frequency_hz`
+and `strongest_episode_id` for a follow-up. The midpoint can miss a narrow
+signal. The result caps output at 50 groups, while
 `list_native_sweep_dwells` pages up to 50 records at a time. All sweep modulation
 fields are `UNKNOWN`. A promising narrow signal can be followed with
 `start_signal_inspection` once the sweep has finished or been cancelled and
@@ -233,7 +289,7 @@ The collector accepts only exact schema fields and finite, bounded numbers.
 Each JSON line is limited to 16 KiB. Rust caps the active track table at 64,
 retained candidates at eight per dwell, planned centers at 256, and output at
 1800 dwells per run. The observation database caps retained dwell rows at 5000,
-capture history at 100 by default, age at one day, and its main file at 64 MiB.
+capture history at 100 by default, age at 7 days, and its main file at 64 MiB.
 Pruning counts are visible in `get_observation_storage_status`. Exported or
 external legacy survey databases have separate policies.
 

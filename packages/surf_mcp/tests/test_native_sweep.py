@@ -16,6 +16,7 @@ from surf_analysis.observation_store import ObservationRepository, Retention
 from surf_analysis.sweep import plan_centers, validate_sweep_dwell
 from surf_mcp.collector import capture_command
 from surf_mcp.controller import ReceiverController
+from surf_mcp.sweep_report import export_sweep_report
 
 
 @pytest.fixture(scope="module")
@@ -176,6 +177,57 @@ def test_sweep_storage_binding_results_and_retention(
         repo.add_sweep_dwell(run_id, records[0])
     clock[0] += 11
     assert repo.storage_status()["sweep_dwell_count"] == 0
+
+
+def test_recent_sweeps_filter_before_limiting_and_respect_retention(tmp_path: Path) -> None:
+    now = [1000.0]
+    repo = ObservationRepository(tmp_path / "obs.db", Retention(max_age_seconds=30), lambda: now[0])
+    live = repo.start_capture("hackrf", settings(), 5)
+    repo.finish_capture(live, "completed")
+    now[0] += 1
+    fixed_settings = {
+        key: value for key, value in settings().items() if not key.startswith("sweep_")
+    }
+    monitor = repo.start_capture("hackrf", fixed_settings, 5)
+    repo.finish_capture(monitor, "completed")
+    now[0] += 1
+    simulated = repo.start_capture("simulated", settings(), 5)
+    assert repo.list_recent_sweeps(limit=1, source="hackrf")["sweeps"][0]["run_id"] == live
+    assert repo.list_recent_sweeps(finished_only=True)["sweeps"][0]["run_id"] == live
+    now[0] += 4
+    latest = repo.list_recent_sweeps(limit=1)["sweeps"][0]
+    assert latest["run_id"] == simulated
+    assert latest["status"] == "stale"
+    now[0] += 30
+    assert repo.list_recent_sweeps()["sweeps"] == []
+    with pytest.raises(ValueError, match="limit"):
+        repo.list_recent_sweeps(limit=51)
+
+
+def test_sweep_report_excludes_unhealthy_dwell(
+    stream: tuple[list[dict[str, Any]], dict[str, Any]], tmp_path: Path
+) -> None:
+    records, _ = stream
+    repo = ObservationRepository(tmp_path / "obs.db")
+    run_id = repo.start_capture("simulated", settings(), 2.3)
+    rejected = records[0] | {"sample_discontinuities": 1, "coverage_valid": False}
+    assert rejected["candidates"]
+    repo.add_sweep_dwell(run_id, rejected)
+    with pytest.raises(ValueError, match="still running"):
+        export_sweep_report(repo, run_id)
+    repo.finish_capture(run_id, "failed")
+
+    report = export_sweep_report(repo, run_id)
+    assert report["status"] == "failed"
+    assert report["retained_dwells"] == 1
+    assert report["healthy_dwells"] == 0
+    assert report["covered_fraction_ever"] == 0
+    assert report["retained_detection_count"] == 0
+    assert report["sample_discontinuities"] is None
+    assert not report["retained_history_complete"]
+    html = Path(report["report_path"]).read_text(encoding="utf-8")
+    assert "No retained dwell passed the coverage checks." in html
+    assert "Final receiver counters are unavailable." in html
 
 
 def test_command_and_controller_exclusive(binary: Path, tmp_path: Path) -> None:

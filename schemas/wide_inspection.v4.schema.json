@@ -1,0 +1,132 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "surf.wide_inspection.v4",
+  "title": "SURF wide spectral inspection with bounded episode and waterfall evidence v4",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version", "method", "capture_id", "source", "frequency_hz",
+    "tuner_frequency_hz", "span_hz", "fft_bin_width_hz", "detection_threshold_db",
+    "mean_noise_floor_dbfs", "started_at", "ended_at", "processed_frames",
+    "valid_frames", "sample_gaps", "invalid_frames", "clipped_samples",
+    "truncated", "valid", "classification", "components", "pairs", "activity_bins",
+    "episode_windows", "omitted_episode_windows", "waterfall"
+  ],
+  "properties": {
+    "schema_version": {"const": "surf.wide_inspection.v4"},
+    "method": {"const": "bounded_spectral_cooccurrence_v1"},
+    "capture_id": {"type": "string", "pattern": "^[A-Za-z0-9_.:-]{1,128}$"},
+    "source": {"enum": ["hackrf", "simulated"]},
+    "frequency_hz": {"type": "integer", "minimum": 1000000, "maximum": 6000000000},
+    "tuner_frequency_hz": {"type": "integer", "minimum": 1000000, "maximum": 6000000000},
+    "span_hz": {"type": "integer", "minimum": 100000, "maximum": 200000},
+    "fft_bin_width_hz": {"type": "number", "minimum": 1953.124, "maximum": 1953.126},
+    "detection_threshold_db": {"const": 18.0},
+    "mean_noise_floor_dbfs": {"type": "number", "minimum": -200, "maximum": 50},
+    "started_at": {"type": "number", "minimum": 0},
+    "ended_at": {"type": "number", "minimum": 0},
+    "processed_frames": {"type": "integer", "minimum": 0, "maximum": 600000},
+    "valid_frames": {"type": "integer", "minimum": 0, "maximum": 600000},
+    "sample_gaps": {"type": "integer", "minimum": 0},
+    "invalid_frames": {"type": "integer", "minimum": 0},
+    "clipped_samples": {"type": "integer", "minimum": 0},
+    "truncated": {"type": "boolean"},
+    "valid": {"type": "boolean"},
+    "classification": {"const": "NOT_ATTEMPTED"},
+    "components": {
+      "type": "array", "maxItems": 5,
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": [
+          "frequency_hz", "peak_power_dbfs", "frame_hits", "detected_time_ms",
+          "first_seen", "last_seen", "activity_bins"
+        ],
+        "properties": {
+          "frequency_hz": {"type": "integer", "minimum": 1000000, "maximum": 6000000000},
+          "peak_power_dbfs": {"type": "number", "minimum": -200, "maximum": 50},
+          "frame_hits": {"type": "integer", "minimum": 1},
+          "detected_time_ms": {"type": "number", "minimum": 0},
+          "first_seen": {"type": "number", "minimum": 0},
+          "last_seen": {"type": "number", "minimum": 0},
+          "activity_bins": {
+            "type": "array", "minItems": 64, "maxItems": 64,
+            "items": {"type": "integer", "minimum": 0}
+          }
+        }
+      }
+    },
+    "pairs": {
+      "type": "array", "maxItems": 10,
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["first_frequency_hz", "second_frequency_hz", "coincident_frames", "overlap_of_less_frequent"],
+        "properties": {
+          "first_frequency_hz": {"type": "integer", "minimum": 1000000, "maximum": 6000000000},
+          "second_frequency_hz": {"type": "integer", "minimum": 1000000, "maximum": 6000000000},
+          "coincident_frames": {"type": "integer", "minimum": 0},
+          "overlap_of_less_frequent": {"type": "number", "minimum": 0, "maximum": 1}
+        }
+      }
+    },
+    "activity_bins": {
+      "type": "array", "minItems": 64, "maxItems": 64,
+      "items": {"type": "integer", "minimum": 0}
+    },
+    "episode_windows": {
+      "type": "array", "maxItems": 32,
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": [
+          "activity_bin_start", "activity_bin_end", "minimum_frames_per_bin",
+          "first_seen", "last_seen", "detected_time_ms", "peak_power_dbfs",
+          "component_frame_hits", "pair_coincident_frames"
+        ],
+        "properties": {
+          "activity_bin_start": {"type": "integer", "minimum": 0, "maximum": 63},
+          "activity_bin_end": {"type": "integer", "minimum": 1, "maximum": 64},
+          "minimum_frames_per_bin": {"type": "integer", "minimum": 5},
+          "first_seen": {"type": "number", "minimum": 0},
+          "last_seen": {"type": "number", "minimum": 0},
+          "detected_time_ms": {"type": "number", "minimum": 0, "maximum": 300010},
+          "peak_power_dbfs": {"type": "number", "minimum": -200, "maximum": 50},
+          "component_frame_hits": {
+            "type": "array", "maxItems": 5,
+            "items": {"type": "integer", "minimum": 0, "maximum": 600000}
+          },
+          "pair_coincident_frames": {
+            "type": "array", "maxItems": 10,
+            "items": {"type": "integer", "minimum": 0, "maximum": 600000}
+          }
+        }
+      }
+    },
+    "waterfall": {
+      "type": "object", "additionalProperties": false,
+      "required": ["first_bin_hz", "bin_count", "row_seconds", "frames_per_row", "peak_dbfs"],
+      "properties": {
+        "first_bin_hz": {
+          "description": "Center of the lowest FFT bin. Add fft_bin_width_hz per column.",
+          "type": "number", "minimum": 1000000, "maximum": 6000000000
+        },
+        "bin_count": {"type": "integer", "minimum": 51, "maximum": 103},
+        "row_seconds": {
+          "description": "Sample-time spacing from started_at. The last row stops at ended_at.",
+          "type": "number", "minimum": 0.000512, "maximum": 16.777216
+        },
+        "frames_per_row": {
+          "description": "Count of valid FFT frames contributing to each row, including noise.",
+          "type": "array", "maxItems": 64,
+          "items": {"type": "integer", "minimum": 0, "maximum": 32768}
+        },
+        "peak_dbfs": {
+          "description": "Rows in ascending time, one character per bin in ascending RF frequency. At zero-based index i in ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_ the FFT-bin peak is -120 + 2*i dBFS. Empty string means no frames.",
+          "type": "array", "maxItems": 64,
+          "items": {"type": "string", "pattern": "^(?:[A-Za-z0-9_-]{51,103})?$"}
+        }
+      }
+    },
+    "omitted_episode_windows": {
+      "type": "integer", "minimum": 0, "maximum": 32
+    }
+  }
+}

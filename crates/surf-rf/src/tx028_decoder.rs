@@ -1,7 +1,7 @@
 //! Bounded, offline TX028-RS candidate decoding. No receiver access.
 //!
 //! The caller supplies a trusted local rtl_433 executable and integer pulse
-//! durations. This module is not connected to the capture or MCP paths.
+//! durations. The feature-gated survey probe can also decode a filtered window.
 //! The opt-in IQ evaluation is governed by docs/decisions/0001-local-decoder-iq-evaluation.md.
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "tx028-iq-evaluation")]
@@ -136,7 +136,11 @@ pub fn decode_iq_builtin(
         Err(DecodeOutcome::InvalidInput {
             reason: "sample_rate",
         })
-    } else if cs8_iq.is_empty() || cs8_iq.len() % 2 != 0 || cs8_iq.len() > MAX_IQ_BYTES {
+    } else if cs8_iq.is_empty()
+        || cs8_iq.len() % 2 != 0
+        || cs8_iq.len() > MAX_IQ_BYTES
+        || cs8_iq.len() as u64 / 2 > u64::from(sample_rate_hz) * MAX_IQ_DURATION_US / 1_000_000
+    {
         Err(DecodeOutcome::InvalidInput {
             reason: "iq_window_limit",
         })
@@ -394,6 +398,7 @@ fn run_bounded(
 #[derive(Clone, Copy)]
 enum WorkerMode {
     Tx028,
+    #[cfg(feature = "tx028-iq-evaluation")]
     Tx028Analyze,
     #[cfg(feature = "tx028-iq-evaluation")]
     Builtin,
@@ -416,7 +421,13 @@ fn run_worker(
         });
     }
     let started = Instant::now();
-    let analyze = matches!(mode, WorkerMode::Tx028Analyze);
+    let (use_profile, analyze) = match mode {
+        WorkerMode::Tx028 => (true, false),
+        #[cfg(feature = "tx028-iq-evaluation")]
+        WorkerMode::Tx028Analyze => (true, true),
+        #[cfg(feature = "tx028-iq-evaluation")]
+        WorkerMode::Builtin => (false, false),
+    };
     let profile = match input_format {
         #[cfg(feature = "tx028-iq-evaluation")]
         "cs8:-" => IQ_PROFILE.trim(),
@@ -427,7 +438,7 @@ fn run_worker(
     // the reference prefix filter here never relaxes the normal decode guard.
     let diagnostic_profile = profile.replace(",match={13}fe30", "");
     command.args(["-c", "0"]);
-    if matches!(mode, WorkerMode::Tx028 | WorkerMode::Tx028Analyze) {
+    if use_profile {
         command.args([
             "-R",
             "0",

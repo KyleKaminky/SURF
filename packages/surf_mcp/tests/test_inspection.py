@@ -57,7 +57,10 @@ def record(binary: Path) -> dict[str, Any]:
     lines = result.stdout.splitlines()
     assert len(lines) == 1
     assert len(lines[0]) < 16384
-    return validate_inspection(json.loads(lines[0]))
+    report = validate_inspection(json.loads(lines[0]))
+    end = report["window_start_seconds"] + report["window_duration_ms"] / 1000
+    assert end <= 0.3 + 2048 / 8_000_000
+    return report
 
 
 def inspection_settings() -> dict[str, Any]:

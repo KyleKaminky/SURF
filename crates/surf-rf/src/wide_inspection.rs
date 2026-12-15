@@ -10,6 +10,8 @@ const THRESHOLD_DB: f32 = 18.0;
 const MIN_HIT_FRAMES: u64 = 5;
 const GROUP_RADIUS_BINS: usize = 4;
 const MAX_REPORT_BYTES: usize = 15_500;
+// One printable symbol per FFT bin. Index i represents -120 + 2*i dBFS.
+const POWER_LEVELS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
 #[derive(Debug, Clone, Serialize)]
 pub struct WideComponent {
@@ -68,6 +70,125 @@ pub struct WideInspectionReport {
     pub activity_bins: Vec<u32>,
     pub episode_windows: Vec<WideEpisodeWindow>,
     pub omitted_episode_windows: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub waterfall: Option<Waterfall>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Waterfall {
+    pub first_bin_hz: f64,
+    pub bin_count: usize,
+    pub row_seconds: f64,
+    pub frames_per_row: Vec<u32>,
+    pub peak_dbfs: Vec<String>,
+}
+
+#[derive(Clone, Copy)]
+struct PowerRow {
+    frames: u32,
+    peaks: [f32; 128],
+}
+
+impl PowerRow {
+    const EMPTY: Self = Self {
+        frames: 0,
+        peaks: [f32::NEG_INFINITY; 128],
+    };
+
+    fn include(&mut self, frames: u32, powers: &[f32]) {
+        self.frames += frames;
+        for (peak, &power) in self.peaks.iter_mut().zip(powers) {
+            *peak = peak.max(power);
+        }
+    }
+
+    fn encode(&self, bin_count: usize) -> String {
+        if self.frames == 0 {
+            return String::new();
+        }
+        self.peaks[..bin_count]
+            .iter()
+            .map(|power| {
+                let level = ((power.clamp(-120.0, 6.0) + 120.0) * 0.5).round();
+                POWER_LEVELS[level as usize] as char
+            })
+            .collect()
+    }
+}
+
+/// One independent 131.072 ms peak accumulator. It shares the same FFT
+/// and encoding as the archive, but never coarsens as the capture grows.
+pub struct LiveWaterfall {
+    index: u64,
+    row: PowerRow,
+}
+
+impl Default for LiveWaterfall {
+    fn default() -> Self {
+        Self {
+            index: 0,
+            row: PowerRow::EMPTY,
+        }
+    }
+}
+
+#[derive(Serialize)]
+pub struct LiveRow {
+    index: u64,
+    first_bin_hz: f64,
+    frames: u32,
+    peak_dbfs: String,
+    sample_gaps: u64,
+    clipped_samples: u64,
+}
+
+// Sample-position buckets preserve gaps. Merge adjacent rows in place as the
+// stream grows, so a short or cancelled capture still uses the available rows.
+struct PowerGrid {
+    samples_per_row: u64,
+    rows: Vec<PowerRow>,
+}
+
+impl PowerGrid {
+    fn row(&mut self, first_sample: u64) -> &mut PowerRow {
+        while first_sample / self.samples_per_row >= TIME_BINS as u64 {
+            self.merge_pairs();
+        }
+        &mut self.rows[(first_sample / self.samples_per_row) as usize]
+    }
+
+    fn merge_pairs(&mut self) {
+        for index in 0..TIME_BINS / 2 {
+            let mut left = self.rows[2 * index];
+            let right = &self.rows[2 * index + 1];
+            left.include(right.frames, &right.peaks);
+            self.rows[index] = left;
+        }
+        self.rows[TIME_BINS / 2..].fill(PowerRow::EMPTY);
+        self.samples_per_row *= 2;
+    }
+
+    fn finish(
+        &self,
+        end_sample: u64,
+        fft_size: usize,
+        rate: u32,
+        first_bin_hz: f64,
+        bin_count: usize,
+    ) -> Waterfall {
+        let row_count = end_sample
+            .checked_sub(fft_size as u64)
+            .map_or(0, |last| 1 + (last / self.samples_per_row) as usize);
+        let rows = &self.rows[..row_count];
+        let peak_dbfs = rows.iter().map(|row| row.encode(bin_count)).collect();
+        Waterfall {
+            first_bin_hz,
+            bin_count,
+            row_seconds: self.samples_per_row as f64 / rate as f64,
+            frames_per_row: rows.iter().map(|row| row.frames).collect(),
+            peak_dbfs,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -108,6 +229,7 @@ pub struct WideSpectralInspector {
     noise_sum_dbfs: f64,
     frames: Vec<FrameMask>,
     frame_peaks: Vec<f32>,
+    waterfall: Option<PowerGrid>,
     processed_frames: u64,
     invalid_frames: u64,
     clipped_samples: u64,
@@ -158,6 +280,7 @@ impl WideSpectralInspector {
             noise_sum_dbfs: 0.0,
             frames: Vec::new(),
             frame_peaks: Vec::new(),
+            waterfall: None,
             processed_frames: 0,
             invalid_frames: 0,
             clipped_samples: 0,
@@ -165,6 +288,46 @@ impl WideSpectralInspector {
             expected_sample: None,
             truncated: false,
         }
+    }
+
+    /// Standalone inspections start at sample 0. Sweep holds start mid-dwell
+    /// and use only the cheaper co-occurrence aggregates.
+    pub fn with_waterfall(mut self) -> Self {
+        self.expected_sample = Some(0);
+        self.waterfall = Some(PowerGrid {
+            samples_per_row: self.fft_size as u64,
+            rows: vec![PowerRow::EMPTY; TIME_BINS],
+        });
+        self
+    }
+
+    /// The first frame of the next sample-time bucket seals the previous
+    /// one. Index jumps are gaps. Only the final v4 report includes the tail.
+    pub fn push_live(
+        &mut self,
+        samples: &[Complex32],
+        first_sample: u64,
+        live: &mut LiveWaterfall,
+    ) -> Option<LiveRow> {
+        let index = first_sample / (256 * self.fft_size as u64);
+        let frames = self.frames.len();
+        self.push(samples, first_sample);
+        let sealed = (index != live.index && live.row.frames > 0).then(|| LiveRow {
+            index: live.index,
+            first_bin_hz: self.bin_center(0),
+            frames: live.row.frames,
+            peak_dbfs: live.row.encode(self.width),
+            sample_gaps: self.sample_gaps,
+            clipped_samples: self.clipped_samples,
+        });
+        if index != live.index {
+            live.row = PowerRow::EMPTY;
+            live.index = index;
+        }
+        if self.frames.len() > frames {
+            live.row.include(1, &self.powers);
+        }
+        sealed
     }
 
     pub fn push(&mut self, samples: &[Complex32], first_sample: u64) {
@@ -177,6 +340,8 @@ impl WideSpectralInspector {
             self.sample_gaps += 1;
         }
         self.expected_sample = Some(first_sample + self.fft_size as u64);
+        // Advance even for an invalid frame, without recording fabricated power.
+        let row = self.waterfall.as_mut().map(|grid| grid.row(first_sample));
         if self.frames.len() >= MAX_FRAMES {
             self.truncated = true;
             return;
@@ -204,6 +369,9 @@ impl WideSpectralInspector {
                 * (self.buffer[fft_index].norm_sqr() / self.normalization)
                     .max(1e-20)
                     .log10();
+        }
+        if let Some(row) = row {
+            row.include(1, &self.powers);
         }
         self.noise.copy_from_slice(&self.powers);
         let middle = self.width / 2;
@@ -330,10 +498,9 @@ impl WideSpectralInspector {
         episodes
     }
 
-    fn frequency_for(&self, local_bin: usize) -> u64 {
+    fn bin_center(&self, local_bin: usize) -> f64 {
         let offset = (self.first_bin + local_bin) as isize - (self.fft_size / 2) as isize;
-        (self.tuner_hz as f64 + offset as f64 * self.sample_rate_hz as f64 / self.fft_size as f64)
-            .round() as u64
+        self.tuner_hz as f64 + offset as f64 * self.sample_rate_hz as f64 / self.fft_size as f64
     }
 
     pub fn finish(self, started_at: f64, receiver_healthy: bool) -> WideInspectionReport {
@@ -400,7 +567,7 @@ impl WideSpectralInspector {
                 .copied()
                 .fold(f32::NEG_INFINITY, f32::max);
             components.push(WideComponent {
-                frequency_hz: self.frequency_for(bin),
+                frequency_hz: self.bin_center(bin).round() as u64,
                 peak_power_dbfs: peak,
                 frame_hits: frame_hits[index],
                 detected_time_ms: frame_hits[index] as f64 * frame_seconds * 1000.0,
@@ -431,8 +598,23 @@ impl WideSpectralInspector {
             started_at,
             frame_seconds,
         );
+        let first_bin_hz = self.bin_center(0);
+        let mut grid = self.waterfall;
+        let waterfall = |grid: &PowerGrid| {
+            grid.finish(
+                end_sample,
+                self.fft_size,
+                self.sample_rate_hz,
+                first_bin_hz,
+                self.width,
+            )
+        };
         let mut report = WideInspectionReport {
-            schema_version: "surf.wide_inspection.v3",
+            schema_version: if grid.is_some() {
+                "surf.wide_inspection.v4"
+            } else {
+                "surf.wide_inspection.v3"
+            },
             method: "bounded_spectral_cooccurrence_v1",
             frequency_hz: self.frequency_hz,
             tuner_frequency_hz: self.tuner_hz,
@@ -465,12 +647,22 @@ impl WideSpectralInspector {
             activity_bins,
             episode_windows,
             omitted_episode_windows: 0,
+            waterfall: grid.as_ref().map(waterfall),
         };
-        while serde_json::to_vec(&report).expect("finite report").len() > MAX_REPORT_BYTES
-            && !report.episode_windows.is_empty()
-        {
-            report.episode_windows.pop();
-            report.omitted_episode_windows += 1;
+        while serde_json::to_vec(&report).expect("finite report").len() > MAX_REPORT_BYTES {
+            // On a busy channel trade some time resolution for episode details
+            // before dropping any windows. Keep at least 16 complete rows.
+            if let Some(grid) = grid
+                .as_mut()
+                .filter(|g| end_sample >= 32 * g.samples_per_row)
+            {
+                grid.merge_pairs();
+                report.waterfall = Some(waterfall(grid));
+            } else if report.episode_windows.pop().is_some() {
+                report.omitted_episode_windows += 1;
+            } else {
+                break;
+            }
         }
         report
     }
@@ -480,13 +672,43 @@ impl WideSpectralInspector {
 mod tests {
     use super::*;
 
+    #[test]
+    fn preview_indexes_gaps_and_never_changes_the_final_grid() {
+        let mut inspector =
+            WideSpectralInspector::new(8_000_000, 446_015_000, 445_515_000, 100_000, 4096)
+                .with_waterfall();
+        let mut live = LiveWaterfall::default();
+        let mut samples = [Complex32::default(); 4096];
+        assert!(inspector.push_live(&samples, 0, &mut live).is_none());
+        samples[8].re = f32::NAN;
+        assert!(inspector.push_live(&samples, 4096, &mut live).is_none());
+        samples[8].re = 0.0;
+        let sealed = inspector
+            .push_live(&samples, 2 * 256 * 4096, &mut live)
+            .unwrap();
+        assert_eq!((sealed.index, sealed.frames, sealed.sample_gaps), (0, 1, 1));
+        assert_eq!(sealed.peak_dbfs, "A".repeat(51));
+        let next = inspector
+            .push_live(&samples, 3 * 256 * 4096, &mut live)
+            .unwrap();
+        assert_eq!((next.index, next.frames), (2, 1));
+        let result = inspector.finish(1.0, true);
+        assert!(!result.valid);
+        assert_eq!(result.invalid_frames, 1);
+        assert_eq!(
+            result.waterfall.unwrap().frames_per_row.iter().sum::<u32>(),
+            3
+        );
+    }
+
     fn fixture_frames(together: bool, tuning_offset_hz: i64) -> WideInspectionReport {
         let rate = 8_000_000;
         let fft_size = 4096;
         let target = 445_515_000;
         let tuner = (target as i64 + tuning_offset_hz) as u64;
         let base = -tuning_offset_hz as f32;
-        let mut inspector = WideSpectralInspector::new(rate, tuner, target, 200_000, fft_size);
+        let mut inspector =
+            WideSpectralInspector::new(rate, tuner, target, 200_000, fft_size).with_waterfall();
         for frame in 0..80 {
             let mut samples = vec![Complex32::default(); fft_size];
             for (index, sample) in samples.iter_mut().enumerate() {
@@ -510,7 +732,7 @@ mod tests {
     fn groups_three_simultaneous_spectral_lines_without_claiming_modulation() {
         let report = fixture_frames(true, 500_000);
         assert!(report.valid);
-        assert_eq!(report.schema_version, "surf.wide_inspection.v3");
+        assert_eq!(report.schema_version, "surf.wide_inspection.v4");
         assert_eq!(report.classification, "NOT_ATTEMPTED");
         assert!(report.components.len() >= 3);
         let center = report
@@ -553,17 +775,77 @@ mod tests {
         for (left, right) in first.components.iter().zip(&second.components) {
             assert!(left.frequency_hz.abs_diff(right.frequency_hz) <= 2_000);
         }
+        let left = first.waterfall.unwrap();
+        let right = second.waterfall.unwrap();
+        assert_eq!(left.first_bin_hz, right.first_bin_hz);
+        assert_eq!(
+            left.first_bin_hz + 51.0 * first.fft_bin_width_hz,
+            445_515_000.0
+        );
+        assert_eq!(left.bin_count, 103);
+        assert_eq!(left.frames_per_row, [2; 40]);
+        assert_eq!(left.row_seconds, 0.001024);
+        for grid in [left, right] {
+            // Center tone (-9.1 dBFS) throughout, side tones (-18.4 dBFS)
+            // only in the first half. Every row retains subthreshold bins too.
+            for (i, row) in grid.peak_dbfs.iter().enumerate() {
+                assert_eq!(row.len(), 103);
+                assert_eq!(row.as_bytes()[51], POWER_LEVELS[55]);
+                for bin in [31, 71] {
+                    if i < 20 {
+                        assert_eq!(row.as_bytes()[bin], POWER_LEVELS[51]);
+                    } else {
+                        assert_ne!(row.as_bytes()[bin], POWER_LEVELS[51]);
+                    }
+                }
+            }
+        }
     }
 
     #[test]
     fn sample_gap_invalidates_report() {
         let mut inspector =
-            WideSpectralInspector::new(8_000_000, 446_000_000, 445_500_000, 200_000, 4096);
+            WideSpectralInspector::new(8_000_000, 446_000_000, 445_500_000, 200_000, 4096)
+                .with_waterfall();
         inspector.push(&vec![Complex32::default(); 4096], 0);
         inspector.push(&vec![Complex32::default(); 4096], 8192);
+        inspector.push(&vec![Complex32::new(f32::NAN, 0.0); 4096], 12288);
         let report = inspector.finish(1000.0, true);
         assert_eq!(report.sample_gaps, 1);
+        assert_eq!(report.invalid_frames, 1);
         assert!(!report.valid);
+        let grid = report.waterfall.unwrap();
+        assert_eq!(grid.frames_per_row, [1, 0, 1, 0]);
+        assert_eq!(grid.peak_dbfs[0], "A".repeat(103));
+        assert!(grid.peak_dbfs[1].is_empty());
+        assert_eq!(grid.peak_dbfs[2], "A".repeat(103));
+        assert!(grid.peak_dbfs[3].is_empty());
+    }
+
+    #[test]
+    fn empty_and_interrupted_waterfalls_keep_sample_positions() {
+        let inspector = || {
+            WideSpectralInspector::new(8_000_000, 446_000_000, 445_500_000, 100_000, 4096)
+                .with_waterfall()
+        };
+        let empty = inspector().finish(1000.0, false);
+        assert!(!empty.valid);
+        assert!(empty.waterfall.unwrap().peak_dbfs.is_empty());
+        let mut interrupted = inspector();
+        let samples = vec![Complex32::default(); 4096];
+        for frame in [2, 3, 4, 128] {
+            interrupted.push(&samples, frame * 4096);
+        }
+        let report = interrupted.finish(1000.0, true);
+        assert_eq!(report.sample_gaps, 2);
+        assert!(!report.valid);
+        let grid = report.waterfall.unwrap();
+        assert_eq!(grid.bin_count, 51);
+        assert_eq!(grid.row_seconds, 0.002048);
+        assert_eq!(grid.frames_per_row.len(), 33);
+        assert_eq!(grid.frames_per_row[..2], [2, 1]);
+        assert_eq!(grid.frames_per_row[32], 1);
+        assert!(grid.peak_dbfs[2..32].iter().all(String::is_empty));
     }
 
     #[test]
@@ -572,7 +854,8 @@ mod tests {
         let fft_size = 4096;
         let target = 445_515_000;
         let mut inspector =
-            WideSpectralInspector::new(rate, target + 500_000, target, 200_000, fft_size);
+            WideSpectralInspector::new(rate, target + 500_000, target, 200_000, fft_size)
+                .with_waterfall();
         for frame in 0..2048 {
             let mut samples = vec![Complex32::default(); fft_size];
             for (index, sample) in samples.iter_mut().enumerate() {
@@ -601,6 +884,10 @@ mod tests {
         }
         let report = inspector.finish(1000.0, true);
         assert!(report.valid);
+        let grid = report.waterfall.as_ref().unwrap();
+        assert_eq!(grid.frames_per_row, [32; 64]);
+        assert_eq!(grid.peak_dbfs[8].as_bytes()[51], POWER_LEVELS[53]);
+        assert_eq!(grid.peak_dbfs[40].as_bytes()[51], POWER_LEVELS[56]);
         assert_eq!(report.episode_windows.len(), 2);
         assert_eq!(report.omitted_episode_windows, 0);
         let first = &report.episode_windows[0];
@@ -616,6 +903,56 @@ mod tests {
             .iter()
             .all(|&count| count == 0));
         assert!(serde_json::to_vec(&report).unwrap().len() < MAX_REPORT_BYTES);
+    }
+
+    #[test]
+    fn busy_waterfall_shares_line_budget_with_episode_windows() {
+        let mut inspector =
+            WideSpectralInspector::new(8_000_000, 446_015_000, 445_515_000, 200_000, 4096)
+                .with_waterfall();
+        let bins = [11, 31, 51, 71, 91];
+        let frames = 65_536;
+        inspector.processed_frames = frames;
+        inspector.expected_sample = Some(frames * 4096);
+        for bin in bins {
+            inspector.hits[bin] = frames / 2;
+            inspector.peaks[bin] = -18.5;
+        }
+        for frame in 0..frames {
+            let mut mask = FrameMask {
+                first_sample: frame * 4096,
+                bits: [0; 2],
+            };
+            let mut powers = [-70.0; 103];
+            if frame / 1024 % 2 == 0 {
+                for bin in bins {
+                    mask.set(bin);
+                    powers[bin] = -18.5;
+                }
+            }
+            inspector.frames.push(mask);
+            inspector.frame_peaks.push(powers[51]);
+            inspector
+                .waterfall
+                .as_mut()
+                .unwrap()
+                .row(frame * 4096)
+                .include(1, &powers);
+        }
+        let report = inspector.finish(1_797_000_000.123456, true);
+        let grid = report.waterfall.as_ref().unwrap();
+        assert!((16..64).contains(&grid.frames_per_row.len()));
+        assert_eq!(grid.frames_per_row.iter().sum::<u32>() as u64, frames);
+        assert_eq!(report.components.len(), 5);
+        assert_eq!(report.pairs.len(), 10);
+        assert_eq!(
+            report.episode_windows.len() as u32 + report.omitted_episode_windows,
+            32
+        );
+        let mut line = serde_json::to_value(&report).unwrap();
+        line["capture_id"] = serde_json::json!("x".repeat(128));
+        line["source"] = serde_json::json!("simulated");
+        assert!(serde_json::to_vec(&line).unwrap().len() < 16_384);
     }
 
     #[test]

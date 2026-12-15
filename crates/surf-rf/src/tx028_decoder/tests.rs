@@ -106,6 +106,23 @@ fn builtin_decoder_uses_fixed_offline_input_and_preserves_bounded_fields() {
 
 #[cfg(feature = "tx028-iq-evaluation")]
 #[test]
+fn builtin_decoder_rejects_more_than_half_a_second_before_spawning() {
+    let report = decode_iq_builtin(
+        Path::new("/does-not-exist/surf-test-decoder"),
+        &vec![0; 125_002],
+        125_000,
+        &AtomicBool::new(false),
+    );
+    assert_eq!(
+        report.worker_error,
+        Some(DecodeOutcome::InvalidInput {
+            reason: "iq_window_limit"
+        })
+    );
+}
+
+#[cfg(feature = "tx028-iq-evaluation")]
+#[test]
 fn builtin_decoder_rejects_malformed_or_unbounded_output() {
     for input in [
         "{\"id\":1}",

@@ -140,9 +140,28 @@ def test_simulated_sweep_inspection_and_retention_over_stdio(
                 assert candidate["modulation_guess"] == "UNKNOWN"
                 assert candidate["first_seen"] <= candidate["last_seen"]
                 assert candidate["peak_power_dbfs"] <= 0
+                report = await tool(client, "export_native_sweep_report", run_id=sweep_id)
+                assert report["status"] == "completed"
+                assert report["source_label"] == "Simulated"
+                assert report["covered_fraction_ever"] == results["covered_fraction_ever"]
+                assert report["retained_history_complete"]
+                assert report["notable_detections"]
+                episodes = await tool(client, "get_signal_episodes", run_id=sweep_id)
+                strongest = next(
+                    e
+                    for e in episodes["episodes"]
+                    if e["episode_id"] == candidate["strongest_episode_id"]
+                )
+                assert strongest["frequency_hz"] == candidate["strongest_track_frequency_hz"]
+                assert strongest["peak_power_dbfs"] == candidate["peak_power_dbfs"]
+                report_path = Path(report["report_path"])
+                assert report_path.parent == tmp_path.resolve() / "sweep-reports"
+                report_html = report_path.read_text(encoding="utf-8")
+                assert "303–305 MHz survey" in report_html
+                assert "Frequency (MHz)" in report_html and "<svg " in report_html
 
                 inspection_args = {
-                    "frequency_hz": candidate["frequency_hz"],
+                    "frequency_hz": candidate["strongest_track_frequency_hz"],
                     "duration_seconds": 0.3,
                     "channel_bandwidth_hz": 20_000,
                     "source": "simulated",
@@ -155,7 +174,18 @@ def test_simulated_sweep_inspection_and_retention_over_stdio(
                 )
                 assert inspected["session"]["status"] == "completed"
                 assert inspected["session"]["sample_flow_verified"]
-                assert inspected["inspection"]["frequency_hz"] == candidate["frequency_hz"]
+                assert (
+                    inspected["inspection"]["frequency_hz"]
+                    == candidate["strongest_track_frequency_hz"]
+                )
+                assert "iq_density_on" not in inspected["inspection"]
+                detail = await tool(
+                    client, "get_signal_inspection", run_id=inspection_id, include_plot_data=True
+                )
+                assert len(detail["inspection"]["iq_density_on"]) == 1024
+                narrow = await tool(client, "export_inspection_report", run_id=inspection_id)
+                assert narrow["kind"] == "narrow"
+                assert "OOK_LIKE" in Path(narrow["report_path"]).read_text()
                 assert inspected["inspection"]["source"] == "simulated"
                 assert inspected["inspection"]["modulation_guess"] == "OOK_LIKE"
 
@@ -189,6 +219,9 @@ def test_simulated_sweep_inspection_and_retention_over_stdio(
                 dwells = await tool(client, "list_native_sweep_dwells", run_id=wide_id, limit=1)
                 assert dwells["dwells"][0]["source"] == "simulated"
                 assert dwells["dwells"][0]["coverage_valid"]
+                partial_report = await tool(client, "export_native_sweep_report", run_id=wide_id)
+                assert partial_report["status"] == "cancelled"
+                assert partial_report["covered_fraction_ever"] == partial["covered_fraction_ever"]
 
             async with surf_client(acceptance_binary, tmp_path) as restarted:
                 new_runtime = await tool(restarted, "get_runtime_info")
@@ -196,6 +229,18 @@ def test_simulated_sweep_inspection_and_retention_over_stdio(
                 assert new_runtime["server"]["started_at"] >= runtime["server"]["started_at"]
                 assert new_runtime["server"]["source_sha256"] == runtime["server"]["source_sha256"]
                 assert new_runtime["receiver_binary"] == runtime["receiver_binary"]
+                recent = await tool(
+                    restarted, "list_recent_sweeps", source="simulated", finished_only=True
+                )
+                assert [row["run_id"] for row in recent["sweeps"]] == [wide_id, sweep_id]
+                live = await tool(restarted, "list_recent_sweeps", limit=1, source="hackrf-native")
+                assert live["sweeps"] == []
+                saved_report = await tool(
+                    restarted, "export_native_sweep_report", run_id=recent["sweeps"][1]["run_id"]
+                )
+                assert saved_report == report
+                assert report_path.read_text(encoding="utf-8") == report_html
+                assert len(list(report_path.parent.glob(f"survey-{sweep_id}-*.html"))) == 1
                 assert await tool(restarted, "get_native_sweep_results", run_id=sweep_id) == results
                 assert (
                     await tool(restarted, "get_signal_inspection", run_id=inspection_id)

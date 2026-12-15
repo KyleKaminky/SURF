@@ -88,7 +88,7 @@ def generate_gallery(binary: Path, output_dir: Path) -> list[dict[str, Any]]:
         "</style><main><h1>Synthetic modulation fixtures</h1>"
         "<p>Known-truth, simulated IQ processed by Rust. These are not live RF "
         "measurements or calibrated classifier results. UNKNOWN is an intentional abstention.</p>"
-        "<div class=\"table-wrap\"><table><thead><tr><th>Fixture</th>"
+        '<div class="table-wrap"><table><thead><tr><th>Fixture</th>'
         "<th>SURF guess</th><th>Reason</th>"
         f"<th>Channel RMS (dBFS)</th></tr></thead><tbody>{table}</tbody></table></div>"
         "</main></html>",

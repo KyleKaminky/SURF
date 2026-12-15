@@ -3,16 +3,11 @@
 from __future__ import annotations
 
 import json
+import math
 from typing import Any
 
-from .episodes import _active_windows
+from .episodes import WIDE_FRAME_MS, WIDE_TIME_BINS, _active_windows
 from .observations import MAX_LINE_BYTES, identifier, integer, number, require_metadata_schema
-
-WIDE_INSPECTION_SCHEMAS = (
-    "surf.wide_inspection.v1",
-    "surf.wide_inspection.v2",
-    "surf.wide_inspection.v3",
-)
 
 FIELDS = {
     "schema_version",
@@ -40,6 +35,37 @@ FIELDS = {
 }
 V2_FIELDS = FIELDS | {"tuner_frequency_hz"}
 V3_FIELDS = V2_FIELDS | {"episode_windows", "omitted_episode_windows"}
+V4_FIELDS = V3_FIELDS | {"waterfall"}
+FIELDS_BY_SCHEMA = {
+    "surf.wide_inspection.v1": FIELDS,
+    "surf.wide_inspection.v2": V2_FIELDS,
+    "surf.wide_inspection.v3": V3_FIELDS,
+    "surf.wide_inspection.v4": V4_FIELDS,
+}
+WIDE_INSPECTION_SCHEMAS = tuple(FIELDS_BY_SCHEMA)
+LIVE_ROW_SCHEMA = "surf.waterfall_row.v1"
+LIVE_FRAMES_PER_ROW = 256
+LIVE_ROW_SECONDS = LIVE_FRAMES_PER_ROW * WIDE_FRAME_MS / 1000
+LIVE_ROW_FIELDS = {
+    "schema_version",
+    "capture_id",
+    "source",
+    "index",
+    "first_bin_hz",
+    "frames",
+    "peak_dbfs",
+    "sample_gaps",
+    "dropped_samples",
+    "invalid_transfers",
+    "clipped_samples",
+}
+WATERFALL_FIELDS = {"first_bin_hz", "bin_count", "row_seconds", "frames_per_row", "peak_dbfs"}
+POWER_DBFS = {
+    symbol: -120 + 2 * index
+    for index, symbol in enumerate(
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+    )
+}
 COMPONENT_FIELDS = {
     "frequency_hz",
     "peak_power_dbfs",
@@ -68,15 +94,108 @@ EPISODE_FIELDS = {
 }
 
 
+def waterfall_rows(report: dict[str, Any]) -> list[list[int] | None]:
+    """Expand validated peak dBFS rows in time order. None means no usable frames."""
+    return [
+        [POWER_DBFS[symbol] for symbol in row] if row else None
+        for row in report["waterfall"]["peak_dbfs"]
+    ]
+
+
+def _validate_waterfall(data: dict[str, Any]) -> None:
+    grid = data["waterfall"]
+    if not isinstance(grid, dict) or set(grid) != WATERFALL_FIELDS:
+        raise ValueError("invalid waterfall fields")
+    tuner = data["tuner_frequency_hz"]
+    offset = data["frequency_hz"] - tuner
+    half_span = data["span_hz"] / 2
+    spacing = data["fft_bin_width_hz"]
+    first = math.ceil((offset - half_span) / spacing)
+    last = math.floor((offset + half_span) / spacing)
+    first_hz = number(grid["first_bin_hz"], "first_bin_hz", 1_000_000, 6_000_000_000)
+    width = integer(grid["bin_count"], "bin_count", 51, 103)
+    if first_hz != tuner + first * spacing or width != last - first + 1:
+        raise ValueError("waterfall bins disagree with inspected span")
+
+    frame_seconds = WIDE_FRAME_MS / 1000
+    seconds = number(grid["row_seconds"], "row_seconds", frame_seconds, 32768 * frame_seconds)
+    stride = round(seconds / frame_seconds)
+    if stride & (stride - 1) or seconds != stride * frame_seconds:
+        raise ValueError("invalid waterfall row duration")
+    rows = grid["peak_dbfs"]
+    counts = grid["frames_per_row"]
+    if (
+        not isinstance(rows, list)
+        or not isinstance(counts, list)
+        or len(rows) != len(counts)
+        or len(rows) > WIDE_TIME_BINS
+    ):
+        raise ValueError("invalid waterfall dimensions")
+    duration = data["ended_at"] - data["started_at"]
+    if not data["sample_gaps"]:
+        frames = data["processed_frames"]
+        if abs(duration - frames * frame_seconds) > 0.0002 or len(rows) != math.ceil(
+            frames / stride
+        ):
+            raise ValueError("waterfall timing disagrees with sample span")
+    elif not (len(rows) - 1) * seconds < duration <= len(rows) * seconds + frame_seconds + 0.0002:
+        raise ValueError("waterfall timing disagrees with gapped sample span")
+    total = 0
+    for index, (count, row) in enumerate(zip(counts, rows, strict=True)):
+        total += integer(count, "waterfall frame count", 0, stride)
+        if not data["sample_gaps"] and count > data["processed_frames"] - index * stride:
+            raise ValueError("waterfall row exceeds sample span")
+        if (
+            not isinstance(row, str)
+            or len(row) != (width if count else 0)
+            or any(symbol not in POWER_DBFS for symbol in row)
+        ):
+            raise ValueError("invalid waterfall peak row")
+    if total != data["valid_frames"] or (
+        not data["truncated"] and total + data["invalid_frames"] != data["processed_frames"]
+    ):
+        raise ValueError("waterfall frame count disagrees with valid frames")
+
+
+def validate_live_row(
+    payload: dict[str, Any], session: dict[str, Any], previous: dict[str, Any] | None
+) -> None:
+    """Validate one best-effort, 256-frame row against this exact capture."""
+    require_metadata_schema(payload, (LIVE_ROW_SCHEMA,))
+    if set(payload) != LIVE_ROW_FIELDS or payload["source"] != session["source"]:
+        raise ValueError("invalid live waterfall fields or source")
+    capture = identifier(payload["capture_id"])
+    if previous and capture != previous["capture_id"]:
+        raise ValueError("capture ID changed within live waterfall")
+    maximum = math.ceil(session["duration_seconds"] / LIVE_ROW_SECONDS)
+    integer(payload["index"], "index", previous["index"] + 1 if previous else 0, maximum)
+    integer(payload["frames"], "frames", 1, LIVE_FRAMES_PER_ROW)
+    for key in ("sample_gaps", "dropped_samples", "invalid_transfers", "clipped_samples"):
+        integer(payload[key], key, previous[key] if previous else 0, 10**12)
+    settings = session["settings"]
+    tuner = settings["center_freq_hz"]
+    offset = settings["wide_frequency_hz"] - tuner
+    spacing = settings["sample_rate_hz"] / settings["fft_size"]
+    first = math.ceil((offset - settings["wide_span_hz"] / 2) / spacing)
+    last = math.floor((offset + settings["wide_span_hz"] / 2) / spacing)
+    row = payload["peak_dbfs"]
+    if (
+        payload["first_bin_hz"] != tuner + first * spacing
+        or not isinstance(row, str)
+        or len(row) != last - first + 1
+        or any(symbol not in POWER_DBFS for symbol in row)
+    ):
+        raise ValueError("invalid live waterfall grid")
+
+
 def validate_wide_inspection(payload: Any) -> dict[str, Any]:
     if not isinstance(payload, dict):
         raise ValueError("expected only wide spectral aggregate fields")
     version = require_metadata_schema(payload, WIDE_INSPECTION_SCHEMAS)
     data = dict(payload)
-    v3 = version == "surf.wide_inspection.v3"
-    has_timeline = version in ("surf.wide_inspection.v2", "surf.wide_inspection.v3")
-    if set(data) != (V3_FIELDS if v3 else V2_FIELDS if has_timeline else FIELDS):
+    if set(data) != FIELDS_BY_SCHEMA[version]:
         raise ValueError("expected only wide spectral aggregate fields")
+    has_timeline = "tuner_frequency_hz" in data
     if (
         data["method"] != "bounded_spectral_cooccurrence_v1"
         or data["classification"] != "NOT_ATTEMPTED"
@@ -175,7 +294,9 @@ def validate_wide_inspection(payload: Any) -> dict[str, Any]:
         component[index] > bins[index] for component in component_bins for index in range(64)
     ):
         raise ValueError("component activity exceeds overall activity")
-    if v3:
+    if "waterfall" in data:
+        _validate_waterfall(data)
+    if "episode_windows" in data:
         windows = data["episode_windows"]
         if not isinstance(windows, list) or len(windows) > 32:
             raise ValueError("invalid wide episode windows")

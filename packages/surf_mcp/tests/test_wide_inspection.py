@@ -11,8 +11,9 @@ import pytest
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from surf_analysis.observation_store import ObservationRepository
-from surf_analysis.wide_inspection import validate_wide_inspection
+from surf_analysis.wide_inspection import validate_wide_inspection, waterfall_rows
 from surf_mcp.controller import ReceiverController
+from surf_mcp.inspection_export import _wide_page
 
 
 @pytest.fixture(scope="module")
@@ -34,6 +35,48 @@ def wait_for_run(controller: ReceiverController, run_id: str) -> None:
         time.sleep(0.05)
 
 
+def test_gapped_waterfall_preserves_measured_floor_and_missing_rows() -> None:
+    report = {
+        "schema_version": "surf.wide_inspection.v4",
+        "method": "bounded_spectral_cooccurrence_v1",
+        "capture_id": "simulated-gaps",
+        "source": "simulated",
+        "classification": "NOT_ATTEMPTED",
+        "frequency_hz": 445_515_000,
+        "tuner_frequency_hz": 446_015_000,
+        "span_hz": 100_000,
+        "fft_bin_width_hz": 1953.125,
+        "detection_threshold_db": 18,
+        "mean_noise_floor_dbfs": -120,
+        "started_at": 1,
+        "ended_at": 1.001536,
+        "processed_frames": 2,
+        "valid_frames": 2,
+        "sample_gaps": 1,
+        "invalid_frames": 0,
+        "clipped_samples": 0,
+        "truncated": False,
+        "valid": False,
+        "components": [],
+        "pairs": [],
+        "activity_bins": [0] * 64,
+        "episode_windows": [],
+        "omitted_episode_windows": 0,
+        "waterfall": {
+            "first_bin_hz": 445_466_171.875,
+            "bin_count": 51,
+            "row_seconds": 0.000512,
+            "frames_per_row": [1, 0, 1],
+            "peak_dbfs": ["A" * 51, "", "A" * 51],
+        },
+    }
+    assert waterfall_rows(validate_wide_inspection(report)) == [[-120] * 51, None, [-120] * 51]
+    with pytest.raises(ValueError, match="waterfall"):
+        validate_wide_inspection(report | {"sample_gaps": 0})
+    with pytest.raises(ValueError, match="waterfall"):
+        validate_wide_inspection(report | {"valid_frames": 1})
+
+
 def test_wide_inspection_round_trip_and_strict_schema(binary: Path, tmp_path: Path) -> None:
     controller = ReceiverController(ObservationRepository(tmp_path / "obs.db"), binary)
     try:
@@ -48,18 +91,40 @@ def test_wide_inspection_round_trip_and_strict_schema(binary: Path, tmp_path: Pa
         assert any(pair["coincident_frames"] > 0 for pair in report["pairs"])
         assert report["tuner_frequency_hz"] == 446_015_000
         assert all(sum(c["activity_bins"]) == c["frame_hits"] for c in report["components"])
-        assert report["schema_version"] == "surf.wide_inspection.v3"
+        assert report["schema_version"] == "surf.wide_inspection.v4"
         assert report["episode_windows"]
         assert report["omitted_episode_windows"] == 0
         assert "iq" not in report
         assert len(json.dumps(report).encode()) < 16_384
         schema = json.loads(
             (
-                Path(__file__).resolve().parents[3] / "schemas/wide_inspection.v3.schema.json"
+                Path(__file__).resolve().parents[3] / "schemas/wide_inspection.v4.schema.json"
             ).read_text()
         )
         jsonschema.Draft202012Validator(schema).validate(report)
         validate_wide_inspection(report)
+        grid = report["waterfall"]
+        rows = waterfall_rows(report)
+        assert 1 <= len(rows) <= 64
+        assert grid["first_bin_hz"] + 51 * report["fft_bin_width_hz"] == report["frequency_hz"]
+        assert sum(grid["frames_per_row"]) == report["valid_frames"]
+        first = rows[0]
+        assert first is not None and len(first) == grid["bin_count"] == 103
+        assert first[31] == first[71] == -18 and first[51] == -10
+        assert -120 < first[0] < -50
+        assert report["processed_frames"] <= 2930
+        for changes in [
+            {"first_bin_hz": grid["first_bin_hz"] + 1},
+            {"bin_count": 102},
+            {"row_seconds": grid["row_seconds"] * 2},
+            {"frames_per_row": grid["frames_per_row"][:-1]},
+            {"peak_dbfs": ["" for _ in rows]},
+            {"peak_dbfs": ["?" * 103 for _ in rows]},
+            {"peak_dbfs": [grid["peak_dbfs"][0][1:] for _ in rows]},
+            {"iq": [1, 2]},
+        ]:
+            with pytest.raises(ValueError, match="waterfall"):
+                validate_wide_inspection(report | {"waterfall": grid | changes})
         episode_page = controller.repository.signal_episodes(run["run_id"])
         episode_schema = json.loads(
             (
@@ -98,7 +163,11 @@ def test_wide_inspection_round_trip_and_strict_schema(binary: Path, tmp_path: Pa
         altered["episode_windows"][0]["first_seen"] = report["ended_at"]
         with pytest.raises(ValueError):
             validate_wide_inspection(altered)
-        previous = copy.deepcopy(report)
+        v3 = copy.deepcopy(report)
+        v3["schema_version"] = "surf.wide_inspection.v3"
+        del v3["waterfall"]
+        validate_wide_inspection(v3)
+        previous = copy.deepcopy(v3)
         previous["schema_version"] = "surf.wide_inspection.v2"
         del previous["episode_windows"]
         del previous["omitted_episode_windows"]
@@ -109,7 +178,7 @@ def test_wide_inspection_round_trip_and_strict_schema(binary: Path, tmp_path: Pa
         )
         jsonschema.Draft202012Validator(previous_schema).validate(previous)
         validate_wide_inspection(previous)
-        legacy = copy.deepcopy(report)
+        legacy = copy.deepcopy(v3)
         legacy["schema_version"] = "surf.wide_inspection.v1"
         del legacy["tuner_frequency_hz"]
         del legacy["episode_windows"]
@@ -123,6 +192,10 @@ def test_wide_inspection_round_trip_and_strict_schema(binary: Path, tmp_path: Pa
         )
         jsonschema.Draft202012Validator(legacy_schema).validate(legacy)
         validate_wide_inspection(legacy)
+        old_page = _wide_page(legacy, result["session"])
+        assert "Episode counts unavailable" in old_page
+        assert "no waterfall" in old_page
+        assert "<canvas" not in old_page
     finally:
         controller.close()
 
@@ -192,6 +265,40 @@ def test_wide_inspection_mcp_tool(binary: Path, tmp_path: Path) -> None:
                     assert (
                         result.structuredContent["inspection"]["tuner_frequency_hz"] == 445_015_000
                     )
+                    assert "waterfall" not in result.structuredContent["inspection"]
+                    assert result.structuredContent["waterfall"]["frequency_bins"] == 103
+                    found = await client.call_tool(
+                        "list_recent_inspections",
+                        {
+                            "source": "simulated",
+                            "finished_only": True,
+                        },
+                    )
+                    assert found.structuredContent["inspections"][0]["run_id"] == run_id
+                    live = await client.call_tool(
+                        "list_recent_inspections", {"source": "hackrf-native"}
+                    )
+                    assert live.structuredContent["inspections"] == []
+                    plot = await client.call_tool("export_inspection_report", {"run_id": run_id})
+                    assert not plot.isError
+                    assert plot.structuredContent["waterfall_available"]
+                    path = Path(plot.structuredContent["report_path"])
+                    assert path.parent == tmp_path.resolve() / "inspection-reports"
+                    html = path.read_text()
+                    assert "Simulated" in html and "Live HackRF" not in html
+                    assert "<script src=" not in html
+                    payload = html.split('id="bins">')[1].split("</script>")[0]
+                    bins = json.loads(payload)
+                    assert bins["run"] == run_id
+                    assert bins["frameSeconds"] == 0.000512
+                    assert len(bins["rows"]) == result.structuredContent["waterfall"]["time_rows"]
+                    assert all(len(row) == 103 for row in bins["rows"])
+                    assert (
+                        sum(bins["frames"])
+                        == result.structuredContent["inspection"]["valid_frames"]
+                    )
+                    second = await client.call_tool("export_inspection_report", {"run_id": run_id})
+                    assert second.structuredContent == plot.structuredContent
                     episodes = await client.call_tool("get_signal_episodes", {"run_id": run_id})
                     assert not episodes.isError
                     assert episodes.structuredContent["analysis_kind"] == "wide_inspection"

@@ -1,6 +1,6 @@
 # SURF Product Specification
 
-Updated: 2026-11-13
+Updated: 2026-12-15
 
 SURF is a conversational RF observatory. A user should be able to discover nearby
 radio activity, understand supported signals, investigate unfamiliar activity,
@@ -32,8 +32,11 @@ band, investigate an observed signal, and retrieve the evidence through an actua
 MCP-connected chat client. The larger product adds supported protocol decoding,
 guided development of decoders for unfamiliar devices, personal labels, delivered
 watch alerts, and meaningful historical comparisons.
-Chat is the first interface; cards, timelines, plots, and specialized views are
-ways to present the same retained evidence, not prerequisites for a new app shell.
+Chat is the first interface. SURF owns receiver access, RF surveys and
+inspection, validated decoder outputs, history, alerts and reusable charts.
+[Optional skills](skills.md) own specialized applications such as tracking
+maps, orbital predictions and device-specific experiment reports. They can
+consume the same retained evidence without becoming server dependencies.
 
 ## Intended user journey
 
@@ -115,33 +118,36 @@ ways to present the same retained evidence, not prerequisites for a new app shel
 
 ## Delivery order and acceptance gates
 
-**Current focus: M2, one useful decoded signal through chat.** The selected
-A25-TX028 fan remote was the first compatibility candidate, not the milestone
-itself.
-M1 acceptance is complete for the tested HackRF One configuration, based on
-connected-chat and live hardware evidence recorded below. Preserve the accepted
-observation, inspection, ownership, and uncertainty behavior. The user selected
-their TX028-RS fan remote and supplied FCC ID A25-TX028. Live packet
-compatibility remains unverified. Fan-specific decoding work is paused while
-this investigation informs R9's requirements; no replacement known M2 test
-device has been selected. Defining R9 does not complete or expand M2's
-acceptance gate. Ask before any additional hardware capture. See the
-[device and decoder assessment](m2-tx028.md)
-and [guided reverse-engineering workflow](guided-reverse-engineering.md).
+**Current focus is a repeatable discovery-to-evidence demo.** The user
+prioritized [automatic discovery and decoding](m2-survey-decode.md), a
+[guided remote experiment](guided-reverse-engineering.md), history, live
+charts, notifications and [broadcast decoders](broadcast.md). The
+[survey walkthrough](native-sweeps.md#try-the-survey-workflow) passed on
+the configured HackRF One. A clean copy built and completed the simulated
+workflow across MCP clients. Repeat the hardware walkthrough from the clean
+release checkout before tagging.
 
-**Direction, 2026-11-14:** The user prioritizes a reusable survey-to-decode
-workflow over further fan-specific protocol work and requested a bounded decode
-trial on an unidentified 433.9375 MHz observation. A metadata-only survey cannot
-decode that past event. The [memory-only development probe](decisions/0001-local-decoder-iq-evaluation.md#bounded-survey-to-decoder-probe-2026-11-14)
-may test a fresh target-channel window with rtl_433's built-in decoders. This is
-an integration experiment, not a replacement M2 test device or live/chat
-acceptance. A decoder claim from incidental RF needs independent validation
-before it becomes a supported SURF result. The
-[first trial](m2-survey-decode.md) found three strong, roughly 43-second
-spaced RF bursts near 433.9375 MHz; two selected windows reached rtl_433, which
-returned `no_message` for each. Receiver health was clean. The signal remains
-unidentified, and no useful fields reached chat. A low-evidence trigger spent
-one window; a tested selection fix awaits any later live validation.
+The [automatic investigation](investigations.md) combines a survey,
+history-aware peak ranking, bounded follow-ups and an optional fresh decode.
+Two HackRF investigations through local stdio MCP independently recovered
+188 checked RDS groups, PI 2C40 and “Altitude” at 92.5 MHz each. A browser
+verified the live waterfall and replay transition. A connected chat completed a 60-second
+HackRF investigation with 16 healthy survey dwells and recovered the same
+service and PI in 207 checked groups. It also ran the two-peak simulation
+and the checksum control. The transcript confirms the replay link. It
+does not establish when the live preview became visible in chat.
+
+**M2 remains open for a validated device reading.** A connected chat
+received repeated FM RDS data and reopened a correctly predicted blind
+TX028 trial. The latter tests a local pattern learned from one remote.
+The public command profile did not match. Separate 433 MHz discoveries
+selected burst windows without a sensor message. In one investigation,
+42 healthy sweep dwells had no detections. A subsequent fixed-band pass
+retained 28 tracks and selected a 433.930905 MHz window with no accepted
+message. The next sensor check needs a compatible transmitter and an
+independent reading. Preserve the
+[private decoder handoff](decisions/0001-local-decoder-iq-evaluation.md)
+and obtain permission for any further controlled captures.
 
 Milestones below are the default priority order. Later code may already exist;
 retain it, but do not expand its scope at the expense of the current gate.
@@ -209,16 +215,11 @@ only the subsequently authorized, confirmed unplug closes that gate.
 See the [native sweep acceptance record](native-sweeps.md#m1-acceptance-evidence)
 and local `.surf/acceptance/m1-final-hardware-checks-2026-11-12.json`.
 
-**Carried-forward diagnostics issue:** The confirmed live unplug in run
-`e9e1786d2c1245bab24bfa765c79b883` produced a generic collection `RuntimeError`
-and no final receiver summary. It retained 13 observations through about 7.94
-seconds, ended `failed` after 8.5 seconds, and released ownership. This is a
-post-M1 diagnostic improvement, not an unclosed receiver-recovery gate. A future
-fix should provide bounded structured failure reasons where supported and make
-unavailable final health explicit, while retaining partial results, failed status,
-and successful cleanup/reopen. Do not infer the failure cause from a generic
-exit or invent final coverage/loss counters. Verify the change with automated
-failure fixtures before requesting any additional live capture.
+The disconnect test retained partial observations without a final health
+summary. Failed sessions now explicitly flag unavailable final health and
+preserve partial results. Automated fixtures cover that diagnostic. The
+physical unplug test has not been repeated against the new message. A
+generic process exit cannot establish why the receiver stopped.
 
 Do not require protocol decoding, automatic identity, a new frontend, generalized
 scheduling, or additional modulation families to finish this milestone.
@@ -232,77 +233,25 @@ Evaluate an established decoder such as `rtl_433` and AetherLink's integration
 patterns before building a new protocol stack. Verify the exact receiver/backend
 combination; advertised HackRF support does not imply every decoder supports it.
 
-**Selected device and candidate:** the user's DawnSun TX028-RS fan remote,
-FCC ID A25-TX028; the RS suffix is user-confirmed. A public exact-ID protocol
-description supplies a candidate 24-bit address/command payload. Its modeled
-sync marker yields a 25-bit pulse-slicer row. Twenty bit-vector and seventeen
-pulse-duration fixtures pass against pinned rtl_433 source. A bounded Rust
-offline worker also passes the sixteen selected-profile pulse cases through
-the full rtl_433 executable, built with radio backends disabled, plus automated
-failure/cancellation/cleanup checks. The authorized direct-IQ evaluation passes
-twenty Rust-generated waveform cases, including weaker signed 8-bit IQ at 8 MS/s.
-rtl_433 uses its noise-adaptive detection level and demodulates individual frames;
-Rust requires 3–12 agreeing valid frames within one bounded window and rejects
-any conflicting frame. The bounded native handoff has now been exercised in a
-Terminal hardware capture, but all three live windows returned `no_message`
-under the earlier settings. A subsequent recorded light-button trial also
-returned no messages with adaptive levels. Offline channel inspection and
-rtl_433 pulse analysis recover ten agreeing complete frame slices across those
-three presses: a leading 1 plus `0xFFF31B`. Their approximately 400/800 µs timing
-fits the reference, but the expected prefix and command fields do not. Retain
-these as unvalidated bits with a user-reported button association; do not relax
-the reference validator or infer address/command semantics. The user's packet
-layout, command meanings and live decoder acceptance remain unverified. Commands
-describe requests, not actual fan/light state. Light-color commands remain
-unsupported for the selected RS variant.
-See the [assessment and reproducible fixture](m2-tx028.md).
+**Selected device and result.** The user resumed the DawnSun TX028-RS
+investigation with three POWER presses, complementing three saved LIGHT
+presses. The predeclared public-profile prediction failed. The
+[assessment](m2-tx028.md) preserves this failure and the original validator.
+A separate local rule compared the first 24 bits of repeated 25-bit rows.
+It was frozen before a new mixed trial and predicted LIGHT, LIGHT, POWER
+before the user confirmed that order. The three windows contributed four,
+four and ten agreeing rows. One held-out result supports that specific
+association. It does not establish a general command layout, address,
+state change or error rate. Bit 25 remains unexplained.
 
-**Scope decision (2026-11-13):** pause fan-specific reverse engineering and use
-the saved investigation to define R9's guided workflow. The earlier proposed
-framing/polarity check is parked, not completed. Before resuming M2 implementation,
-resolve whether to resume that bounded compatibility check or select a supported
-target with the user. No replacement target is selected. R9 has its own proposed
-first slice and acceptance criteria; defining it does not authorize an open-ended
-fan-protocol project.
-M2 acceptance still requires validated useful fields through chat; a user label
-or repeated opaque frame value alone does not complete it. The user has completed one
-coordinated recording, reporting three light-button presses. All three local
-500 ms windows (24 MB) pass Rust integrity checks and reproduce the original
-non-match offline. Recording and playback have now been exercised with actual
-RF; protocol validation remains open. Use these samples before requesting more RF.
-Follow the local fixture decision, keep sample file I/O in Rust, and preserve
-window bounds, gap handling, the shared receiver lease and cleanup. Preserve
-the accepted receiver executable and label full-band window association as
-temporal context only. The development-context attempt failed at receiver
-startup, while the user's Terminal capture subsequently completed with verified
-sample flow and no reported host queue drops/discontinuities. That capture
-retained target-band RF observations but selected no IQ windows because the
-probe waited for throttled observation publications. A short-burst regression
-reproduced the defect; the probe now selects currently detected, confirmed
-tracks directly. The second Terminal capture covered all three approximately
-199 ms target bursts in separate 500 ms windows, with healthy host accounting;
-the decoder ran successfully but returned no messages. A weaker synthetic fixture
-then exposed the default minimum detection level, and passes with upstream
-noise-adaptive detection. The corrected runner also records bounded input-level
-summaries and accepts bounded variable retransmission counts. These changes do
-not establish the cause of the live non-match. Ask before another coordinated
-capture; do not retry automatically.
-
-**Following integration task, after target compatibility is established:**
-prepare one bounded asynchronous IQ-window handoff from
-the existing Rust receiver to the evaluated rtl_433 worker. Reuse existing Rust
-channel reduction where suitable; do not implement another pulse detector.
-Follow the [ownership decision](decisions/0001-local-decoder-iq-evaluation.md):
-the bounded probe does not promote continuous decoding. Prove queue overflow,
-discontinuity/retune handling, cancellation, executable identity, and sample-based
-association with synthetic fixtures before promoting the live architecture.
-Keep IQ out of Python/MCP/LLM; any files must follow the explicit local fixture
-exception. Preserve explicit skipped decode
-windows and RF observations on decoder failure. Keep this scoped to one
-candidate protocol. If a live
-measurement is needed, ask before capturing. Any different IQ ownership requires
-an explicit architecture/ownership decision before integration, with no raw IQ
-passed through Python, MCP, or the LLM. M2 acceptance remains open.
+[Band discovery](m2-survey-decode.md) can select burst windows from one
+tuning automatically. The explicit channel probe and controlled remote test
+share the same exclusive receiver and bounded worker. The valid simulated
+sensor and bad-checksum control test the pipeline without asserting a
+live reading. Decoding still happens after reception. Continuous decoding
+or any change in sample ownership requires a further architecture decision.
+The existing [local fixture exception](decisions/0002-local-iq-fixtures.md)
+remains restricted to development. No MCP tool records raw IQ.
 
 Acceptance: observe and decode a known test device, present useful validated
 fields with provenance, retain the observation/decoded-record association, and
@@ -314,6 +263,11 @@ required beyond this one working path.
 ### M3 Personal investigation and delivered watches
 
 Requirements: R5 and R6.
+
+A foreground match reached a waiting client. A second, explicit background
+watch continued after disconnect and the user confirmed the macOS desktop
+notification. The emitter was unknown. The remaining joint test is to label
+a known source and watch its return after restart. See [delivery and limits](observation-service.md#background-watches).
 
 Acceptance: save and retrieve a personal label with its evidence after restart;
 watch the associated frequency using an explicit bounded rule; receive a real
@@ -327,6 +281,11 @@ must not be implied. Multi-rule and multi-radio scheduling are not required.
 
 Requirement: R7.
 
+[Retained history](history.md) includes comparison of compatible sweeps,
+cross-session plots and [watch baselines](change-watch.md). Automated pairs
+cover unequal exposure and pruning. A controlled multi-day hardware change
+still needs independent verification.
+
 Acceptance: retain two comparable sessions across the intended time window and
 answer “what changed?” with links to the underlying observations and coverage.
 Demonstrate a genuinely new observation, a recurring observation, unequal scan
@@ -336,26 +295,36 @@ comes before learned baselines or anomaly models.
 
 ### M5 Additional radio applications
 
-Add capabilities one at a time, based on a concrete user need and available
-hardware: for example ADS-B aircraft, AIS vessels, or weather-satellite reception.
-Each uses the same capability discovery, receiver ownership, evidence, history,
-and error semantics. Specialized maps or image views follow a functioning data
-workflow. AetherLink's full protocol list is not an automatic backlog commitment.
+Extend [broadcast decoding](broadcast.md) for a concrete RF question.
+Keep shared acquisition, timing, health, validation, bounded storage and
+cancellation in SURF. A protocol can supply positions or other checked
+fields. Specialized maps, geography, flight replay and orbital calculations
+belong to [optional skills](skills.md) maintained separately. A new view
+should require no changes to the receiver or server when its inputs already
+exist. The core must install and complete a survey with no skills present.
 
-### Guided reverse engineering: requirements defined, implementation unscheduled
+FM RDS, ADS-B, AIS and APRS expose one versioned stream of checked metadata.
+All four passed simulation. FM RDS and ADS-B produced live fields, including
+a successful consumer outside the server. The live AIS and APRS trials
+returned no accepted frames. Weather imagery remains deferred pending a
+suitable receive chain, a verified fixture and a live pass.
+
+### Guided reverse engineering
 
 Requirement: R9, preserving R1–R5 and R8. The user identified this workflow during
 the TX028 investigation: “I have this remote; help me reverse engineer it.” SURF
-should own the experiment, diagnostic, candidate-generation, and validation loop
-through chat. The LLM may author a decoder hypothesis; native tools and retained
-evidence must establish whether it works.
+should provide traceable observations and bounded diagnostics for a
+skill to guide the experiment and validation through chat. The LLM may
+author a decoder hypothesis. Native tools and retained evidence must
+establish whether it works.
 
 The [workflow and acceptance criteria](guided-reverse-engineering.md) define a
 first slice for one OOK/ASK remote, one saved-capture path, and one rtl_433 flex
 candidate. Reusable investigation playbooks and diagnostic plots support that
-slice. Current TX028 development helpers are inputs to the design, not delivery
-of this workflow. M2 remains the current delivery gate; this requirements work
-does not silently reorder M3–M5 or start a general decoder framework.
+slice. SURF supplies the capture and timing diagnostics. The optional
+reverse-engineering skill handles comparison, freezing and held-out
+validation for the two-button local case. General candidate authoring
+and independent validation on another device remain open.
 
 ## Keeping development on course
 
@@ -395,14 +364,15 @@ Revisit these only when a current acceptance gate or explicit user request needs
 
 ## Implementation baseline and references
 
-As of 2026-11-12, the reviewed SURF implementation includes native HackRF receive,
-bounded observation storage, MCP control, fixed/adaptive sweeps, narrow/wide
-inspection, signal episodes/families, guided receiver setup, and recorded watch
-alerts. M1 acceptance is complete for the tested HackRF One setup, with the
-recorded timing, coverage, host-loss-accounting, and failure-diagnostic limits.
-Protocol enrichment, persistent personal labels, delivered notifications, and
-automated historical comparison remain target capabilities.
+M1 passed for the tested HackRF One setup. The
+[demo](demo.md) adds interactive waterfalls, saved episode labels and
+comparison of compatible sweeps. Default metadata history covers up to
+7 days within the row and file limits. Labels retain evidence until deleted.
+Explicit background watches can outlive the starting client.
+Full M3 and M4 acceptance remains open.
 
+- [Survey history and personal labels](history.md)
+- [Wide inspection and waterfalls](wide-inspection.md)
 - [Architecture and implementation notes](architecture.md)
 - [Receiver validation and limitations](receiver.md)
 - [Observation service and ownership](observation-service.md)

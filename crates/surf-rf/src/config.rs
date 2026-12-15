@@ -26,6 +26,10 @@ pub struct Cli {
     #[arg(long, default_value_t = 200_000)]
     pub wide_span_hz: u32,
 
+    /// Emit bounded, best-effort peak-power rows during a fixed wide inspection.
+    #[arg(long)]
+    pub live_waterfall: bool,
+
     /// Known-truth synthetic fixture; only with simulated inspection output.
     #[arg(long, value_enum)]
     pub simulated_inspection_kind: Option<SimulatedInspectionKind>,

@@ -1,8 +1,8 @@
 # Local rtl_433 IQ input evaluation
 
-Date: 2026-11-12. Status: accepted for offline M2 evaluation and, following the
-user's request to try a real capture, one coordinated bounded hardware probe.
-Continuous live decoder integration remains deferred.
+Originally accepted on 2026-11-12 for offline M2 evaluation and one
+coordinated hardware probe. The [December 14 update](#opt-in-mcp-probe-2026-12-14)
+covers the explicit, bounded MCP workflow. Continuous decoding remains deferred.
 
 The later [local fixture decision](0002-local-iq-fixtures.md), explicitly
 requested by the user, supersedes this document's no-file restriction solely
@@ -153,6 +153,53 @@ The first 120-second live trial retained two strong target windows but no
 built-in decoder records. A third window was spent on a marginal nearby track;
 the generic trigger now waits for 24 detections before consuming a window, with
 no automatic live retry. See the [trial report](../m2-survey-decode.md).
+
+## Opt-in MCP probe (2026-12-14)
+
+The bounded survey probe can now be started, inspected and cancelled through
+chat. The controller acquires the same receiver lease before scheduling a job.
+The Rust child inherits it and keeps it until exit, including deferred shutdown.
+Hardware reception finishes before a decoder child starts. No raw IQ, filenames,
+executable paths, decoder switches or arbitrary profiles are accepted from MCP.
+There is no automatic retry, disk recording, parallel radio access or continuous
+decoder queue. The ownership and resource limits above still apply.
+
+The separate local preparation command verifies the pinned source archive,
+disables receiver backends and tests both a valid synthetic sensor frame and
+a corrupt checksum before publishing a local binary hash manifest. The MCP
+controller verifies the prepared binaries before launching and after processing.
+The same synthetic control is available explicitly through chat as simulation.
+Rust generates it in memory, bypassing all hardware and trigger selection.
+
+Only bounded summaries of RF observations, health, trigger associations and
+selected scalar decoder fields persist in the probe sidecar. A protocol claim
+remains provisional, even when rtl_433 reports a successful checksum. The
+[walkthrough and verification limits](../m2-survey-decode.md) distinguish the
+synthetic sensor result from the live RF non-match. M2 and continuous decoding
+retain their separate acceptance gates.
+
+## Automatic discovery and controlled remote tests (2026-12-14)
+
+The user requested automatic discovery with decoding and renewed work on
+their TX028 remote. Two explicit modes reuse the existing in-memory window
+budget. Neither mode records samples, routes IQ to the model or runs a
+decoder before reception stops.
+
+- Discovery selects qualifying tracks within one user-specified band on
+  one tuning for up to 300 seconds. Selection uses a measured channel per
+  burst instead of a fixed target. The 40 ms pretrigger history and three
+  500 ms windows are unchanged. Gaps invalidate incomplete windows. There
+  is no continuous queue, background reacquisition or automatic retry.
+- The controlled remote mode uses 303.98 MHz for 5–60 seconds. Besides
+  the built-in decoders, Rust may feed the same 40 kHz filtered channel
+  to the existing fixed TX028 analyzer. Only bounded timing counts,
+  candidate rows and reference outcomes leave this diagnostic. No
+  arbitrary profiles, arguments, command assertions or transmitter control.
+
+The local store retains at most 256 summaries of 64 KiB each. These settings
+support comparing sessions within a fixed storage budget. Rebuild the
+optional bundle after upgrading. A manifest revision prevents a previous
+runner from silently accepting a job it cannot perform.
 
 ## Sources
 

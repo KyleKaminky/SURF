@@ -82,6 +82,13 @@ impl Default for Windows {
 }
 
 impl Windows {
+    pub fn selected(&self, id: u64) -> bool {
+        self.completed
+            .iter()
+            .chain(self.active.iter())
+            .any(|window| window.observation_id == id)
+    }
+
     pub fn push(&mut self, samples: &[Complex32], first: u64, trigger: Option<u64>) {
         if self.expected.is_some_and(|expected| expected != first) {
             self.gaps += 1;

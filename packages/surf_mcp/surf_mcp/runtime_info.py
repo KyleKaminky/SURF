@@ -17,17 +17,20 @@ from surf_analysis.sweep import (
     EPISODE_MODULATION_SCHEMAS,
     FIXED_SWEEP_SCHEMAS,
 )
-from surf_analysis.wide_inspection import WIDE_INSPECTION_SCHEMAS
+from surf_analysis.wide_inspection import LIVE_ROW_SCHEMA, WIDE_INSPECTION_SCHEMAS
 
+from .broadcast_stream import STREAM_SCHEMA
 from .receiver_readiness import PROBE_SCHEMA
 
 SUPPORTED_METADATA_SCHEMAS = tuple(
     sorted(
         {
             PROBE_SCHEMA,
+            STREAM_SCHEMA,
             *OBSERVATION_SCHEMAS,
             *INSPECTION_SCHEMAS,
             *WIDE_INSPECTION_SCHEMAS,
+            LIVE_ROW_SCHEMA,
             *FIXED_SWEEP_SCHEMAS,
             *ADAPTIVE_SWEEP_SCHEMAS,
             *EPISODE_MODULATION_SCHEMAS,

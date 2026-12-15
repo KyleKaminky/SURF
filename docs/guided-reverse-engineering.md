@@ -1,8 +1,68 @@
 # Guided reverse engineering and decoder development
 
-Date: 2026-11-13. Status: requirements and proposed first slice; implementation
-is not scheduled. Product requirement: R9, preserving R1–R5 and R8.
+Updated 2026-12-14. A local pattern comparison predicted the owner's three
+light and power taps in order during [one blind test](m2-tx028.md#blind-button-test).
+The external protocol hypothesis failed. General candidate authoring and
+command verification remain open under R9, preserving R1–R5 and R8.
 The [product specification](product-spec.md) controls priorities and acceptance.
+
+## Read a few button taps
+
+SURF provides the timed observations and fixed decoder diagnostics.
+The optional [reverse-engineering skill](skills.md) handles trial
+comparison, prediction, report generation and scoring for this case.
+
+> Listen for my TX028-RS for 30 seconds. Wait for verified sample flow
+> before cueing me to tap. Compare the windows to my frozen profile.
+> If there are three clear predictions, save them before asking my order.
+
+For a requested trial call `check_receiver()` and confirm that
+`experimental_decode` is ready. Then use the shared probe.
+
+```text
+start_decode_probe(frequency_hz=303980000, diagnostics="tx028", duration_seconds=30)
+get_decode_probe(run_id)
+get_decode_probe(run_id, wait_seconds=45)
+export_discovery_report(run_id)
+```
+
+Wait for `listening` and `sample_flow_verified` before cueing the user.
+Keep the same run ID until terminal. Cancel with `stop_decode_probe` if
+requested. In each eligible window, `remote` holds numeric timing
+diagnostics and candidate rows. An ordinary probe at the same frequency
+does not request these diagnostics. A missing window proves nothing about
+button use. See the [blind test](m2-tx028.md#blind-button-test) for how
+the local profile was trained and evaluated.
+
+## Bounded TX028 diagnostic contract
+
+The `tx028` option on `start_decode_probe` uses the existing post-reception
+[probe](decisions/0001-local-decoder-iq-evaluation.md) with its shared lease,
+verified executables, deadlines and cancellation. The fixed target is
+303.980 MHz, tuned at 304.500 MHz. At most three complete 500 ms windows
+reach the existing 40 kHz channel filter, resampled to 125 kS/s. Rust
+passes the reduced window over the existing private pipe to the pinned
+radio-disabled rtl_433 worker only after releasing hardware. No new IQ
+recording, arbitrary profiles, waveform transport or transmission is enabled.
+
+Only this explicit mode can run the existing fixed TX028 diagnostic slicer
+against a fresh capture. It uses pulse analysis and the 25-bit PWM timing
+profile without the prefix search. Rust applies the unchanged reference
+guard to the complete rows. Each window may supply at most 12 numeric rows
+and 12 packages with 16 pulse and gap bins per distribution. Python
+retains only selected timing counts, numeric rows and bounded status fields
+alongside the triggering observation, worker identity and window time in
+the probe's bounded job store. A failed or truncated diagnostic stays
+visible. No decoder text becomes instructions.
+
+## Resume the recorded case
+
+The reverse-engineering skill's `original` action opens the November
+diagnostic summaries. Its `reopen` action checks the later prediction
+and confirmed order against the retained run and frozen profile.
+Neither action opens the radio. Both keep reports under `investigations/`
+beside the observation database. A clean checkout has no private evidence.
+A report can outlive its source job. Losing the source limits verification.
 
 ## User outcome
 
@@ -67,9 +127,8 @@ settings, units, and analysis revision. Prefer a few useful views over a dashboa
 
 Reusable agent playbooks may describe how to choose these views, compare timing
 and framing hypotheses, assess reference quality, select the next experiment,
-and write a validation report. They guide reasoning and existing tools; they do
-not grant sample access or make an invented analysis result true. No skill file
-or new plotting capability is delivered by this requirements document.
+and write a validation report. They guide reasoning and existing tools without
+granting sample access or validating hypotheses.
 
 Rust computes approved bounded summaries or plot-ready aggregates; Python may
 render those outputs without reading IQ. MCP and the LLM receive summaries,
@@ -115,13 +174,12 @@ recording or decoder IQ ownership needs an explicit architecture decision.
 
 ## Bounded first slice and completion evidence
 
-Proposed scope: one user-owned OOK/ASK remote, the existing HackRF/Rust recording
-path, and one rtl_433 flex candidate. Start with the saved TX028 fixture to build
-the investigation experience; it does not guarantee that this profile engine
-can validate the fan's protocol. The first implementation task is a resumable
-offline investigation report with pulse/gap and frame-comparison views, followed
-by a constrained candidate test. This task uses existing evidence and needs no
-new capture. Its honest current outcome may be repeatable bits with unknown fields.
+The first slice covers one user-owned OOK/ASK remote, the existing HackRF/Rust
+path and a fixed rtl_433 flex diagnostic. The recorded TX028 investigation
+supports timing and frame comparisons, tests a constrained hypothesis and
+preserves a failed prediction alongside one successful local blind test.
+The next evidence needed for this unit includes independent mixed sequences
+and explicit no-press and other-button controls. No command field is promoted.
 
 Completion of the broader first slice requires:
 
@@ -152,5 +210,4 @@ matches. Faster investigation is the goal; no speedup is claimed before measurem
 General decoder synthesis, arbitrary generated DSP, additional modulation families,
 and automatic live integration are outside this first slice. M2 remains one useful
 validated decoded signal through chat. R9 defines how SURF could help develop a
-decoder when support is missing; it does not require M2 to solve every unfamiliar
-signal or resume the paused fan investigation.
+decoder when support is missing. M2 need not solve every unfamiliar signal.
