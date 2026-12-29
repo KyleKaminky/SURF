@@ -10,6 +10,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from surf_analysis.amc_evidence import AMC_SCHEMA
 from surf_analysis.inspection import SCHEMAS as INSPECTION_SCHEMAS
 from surf_analysis.observations import OBSERVATION_SCHEMAS
 from surf_analysis.sweep import (
@@ -27,6 +28,7 @@ SUPPORTED_METADATA_SCHEMAS = tuple(
         {
             PROBE_SCHEMA,
             STREAM_SCHEMA,
+            AMC_SCHEMA,
             *OBSERVATION_SCHEMAS,
             *INSPECTION_SCHEMAS,
             *WIDE_INSPECTION_SCHEMAS,
@@ -40,7 +42,8 @@ SUPPORTED_METADATA_SCHEMAS = tuple(
 
 MAX_BINARY_BYTES = 64 * 1024 * 1024
 MAX_SOURCE_BYTES = 256 * 1024
-MAX_SOURCE_FILES = 64
+# The combined server, analysis and optional AMC packages now exceed 64 modules.
+MAX_SOURCE_FILES = 80
 
 
 def _file_sha256(path: Path, limit: int) -> str | None:

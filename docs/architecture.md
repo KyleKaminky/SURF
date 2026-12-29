@@ -36,8 +36,14 @@ The [broadcast receiver](broadcast.md) processes a single fixed tuning
 inside Rust for FM RDS, ADS-B, AIS or APRS. It emits only bounded checked
 fields, counts, timing and health. The separate
 [local fixture decision](decisions/0002-local-iq-fixtures.md) permits
-Rust-only recording/playback for the bounded TX028 investigation. No samples
-enter Python, MCP, stdout logs or the language model.
+Rust-only recording/playback for the bounded TX028 investigation.
+
+The [modulation inference decision](decisions/0003-modulation-inference.md)
+permits one dedicated local Python worker to consume isolated channel windows
+after a finite fixed observation. Rust owns reception and isolation. The worker
+uses a private anonymous pipe, one model per capture and no IQ storage. This
+feature is disabled by default. No samples enter the Python collector, MCP,
+stdout logs or the language model.
 
 ## Layer 2: Python analysis
 

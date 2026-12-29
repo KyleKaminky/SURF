@@ -1,0 +1,87 @@
+:root {
+  color-scheme: dark;
+  --ink: #f1f6fc;
+  --mute: #a6b8cc;
+  --line: #283849;
+  --aqua: #68efce;
+  --mono: "SF Mono", Menlo, Consolas, monospace;
+}
+* { box-sizing: border-box }
+[hidden] { display: none !important }
+body { margin: 0; background: #0a101a; color: var(--ink); font: 15px/1.45 system-ui, sans-serif }
+main { width: min(1200px, 94%); margin: auto; padding: clamp(18px, 3vh, 36px) 0 }
+header, .bar, .bar div, label { display: flex; flex-wrap: wrap; align-items: center; gap: 12px }
+header { font: 12px var(--mono); text-transform: uppercase; letter-spacing: .09em;
+         color: var(--mute); padding-bottom: 15px; border-bottom: 1px solid var(--line) }
+header span { margin-left: auto }
+header b { color: var(--aqua); font: 850 18px system-ui; letter-spacing: .15em;
+           display: flex; align-items: center; gap: 14px; margin-right: 4px }
+header i { background: currentColor; width: 3px; height: 15px; margin-left: 10px;
+           box-shadow: -5px 4px, 5px -4px, 10px 0; transform: skewX(-16deg) scaleY(.75) }
+h1, h2, p, figure { margin: 0 }
+h1 { font-size: clamp(24px,3vw,36px); font-weight: 620; letter-spacing: -.04em; line-height: 1.15 }
+h2 { font-size: 17px; font-weight: 580; letter-spacing: -.01em }
+p, summary, label, output { font-size: 13px; color: var(--mute) }
+p, details, .scroll { margin-top: 10px }
+section { border-top: 1px solid var(--line); margin-top: 24px; padding-top: 18px }
+.bar { justify-content: space-between; margin-bottom: 10px }
+header + .bar { margin-top: 22px }
+button, select { font: 13px system-ui; padding: 6px 10px; border: 1px solid #43586c;
+                 border-radius: 6px; background: #101a29; color: var(--ink) }
+button, summary, select { cursor: pointer }
+button:hover, summary:hover, select:hover { color: var(--aqua) }
+:focus-visible { outline: 2px solid var(--aqua); outline-offset: -2px }
+#scope { gap: 0 }
+#scope button { border-radius: 0 }
+#scope button:first-child { border-radius: 6px 0 0 6px }
+#scope button:last-child { border-radius: 0 6px 6px 0 }
+[aria-pressed="true"] { border-color: var(--aqua); background: #193544; color: var(--aqua) }
+.scroll { overflow: auto; max-height: 65vh }
+table { border-collapse: separate; border-spacing: 0; width: 100%; white-space: nowrap;
+        font: 13px var(--mono); text-align: right }
+td, th { border-bottom: 1px solid var(--line); padding: 10px 8px }
+th { color: var(--mute); font: 13px system-ui }
+thead th { position: sticky; top: 0; z-index: 2; background: #0a101a }
+tbody th, thead th:first-child { position: sticky; left: 0; text-align: left; background: #0a101a }
+tbody th { font-family: var(--mono); z-index: 1 }
+thead th:first-child { z-index: 3 }
+tbody tr:hover, tbody tr:hover th { background: #152638 }
+th button { color: inherit; padding: 0; border: none; background: none }
+th button::after { content: " ↕"; opacity: .5 }
+th[aria-sort="ascending"] button::after { content: " ↑"; color: var(--aqua); opacity: 1 }
+th[aria-sort="descending"] button::after { content: " ↓"; color: var(--aqua); opacity: 1 }
+.model { color: var(--ink) }
+.model::before { content: ""; display: inline-block; width: 9px; height: 9px;
+                 margin-right: 7px; background: var(--color); border-radius: 50% }
+.plots { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 16px; margin-top: 18px }
+.three { grid-template-columns: repeat(3,minmax(0,1fr)) }
+figure { padding: 15px; border: 1px solid var(--line); border-radius: 12px; background: #101a29 }
+svg { width: 100%; display: block; color: var(--mute); margin-top: 8px; overflow: visible }
+svg text { font: 12px var(--mono); fill: currentColor }
+svg line { stroke: var(--line) }
+circle:hover, circle:focus { stroke: white; stroke-width: 2px; outline: none; cursor: crosshair }
+output { display: block; min-height: 1.5em; font: 12px/1.5 var(--mono); overflow-wrap: anywhere }
+figure output { text-align: center; margin-top: 4px }
+#matrix td:nth-child(n+5) { border-left: 1px solid #0a101a; text-align: center }
+#matrix td:nth-child(n+5):hover { outline: 1px solid var(--ink); outline-offset: -1px }
+#matrix thead th:nth-child(n+5) { text-align: center }
+#matrix .zero { color: #7890a7 }
+#matrix .dense thead th:nth-child(n+5) {
+  writing-mode: vertical-rl; transform: rotate(180deg); vertical-align: middle;
+  text-align: left; height: 112px; padding: 8px 6px; font-size: 12px
+}
+#matrix .dense td:nth-child(n+5) { padding: 6px 3px; font-size: 11px }
+#errors p { color: #ffbd73; overflow-wrap: anywhere }
+#support td { color: var(--aqua) }
+#support td.absent { color: var(--mute) }
+#environment td { white-space: normal; min-width: 200px; overflow-wrap: anywhere }
+@media(max-width:980px) {
+  .three { grid-template-columns: repeat(2,minmax(0,1fr)) }
+  .three figure:first-child { grid-column: 1/-1 }
+}
+@media(max-width:760px) {
+  .plots { grid-template-columns: 1fr }
+  header span { width: 100% }
+  .bar div { gap: 8px }
+  figure { padding: 12px }
+}

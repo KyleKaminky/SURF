@@ -12,6 +12,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
+from .amc_evidence import validate_association, validate_evidence
 from .episodes import MAX_EPISODE_PAGE, sweep_episodes, wide_episodes
 from .families import derive_signal_families
 from .inspection import SYNTHETIC_KINDS, validate_inspection
@@ -133,6 +134,7 @@ class ObservationRepository:
                 ("captures", "duration_seconds", "REAL"),
                 ("captures", "stop_requested", "INTEGER NOT NULL DEFAULT 0"),
                 ("observations", "watch_alerted", "INTEGER NOT NULL DEFAULT 0"),
+                ("observations", "amc", "TEXT"),
                 ("storage_stats", "pruned_alerts", "INTEGER NOT NULL DEFAULT 0"),
                 ("storage_stats", "pruned_sweep_dwells", "INTEGER NOT NULL DEFAULT 0"),
             ):
@@ -335,6 +337,35 @@ class ObservationRepository:
             self._evaluate_watch(db, run_id, data, encoded, now)
             self._prune(db, now)
         return True
+
+    def attach_classifications(self, run_id: str, capture_id: str, model: str, results: Any) -> int:
+        """Associate only the worker's selected interval, preserving the v1 snapshot."""
+        if not isinstance(results, list) or len(results) > 4:
+            raise ValueError("invalid classification batch")
+        stored = 0
+        with self._connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            for item in results:
+                data = validate_evidence(item, model)
+                key = (run_id, capture_id, data["observation_id"])
+                row = db.execute(
+                    """SELECT payload,amc FROM observations
+                       WHERE run_id=? AND capture_id=? AND observation_id=? AND state='ended'""",
+                    key,
+                ).fetchone()
+                if row is None:  # Already pruned. Do not resurrect old observations.
+                    continue
+                if row["amc"] is not None:
+                    raise ValueError("duplicate classification")
+                validate_association(json.loads(row["payload"]), data)
+                encoded = json.dumps(data, separators=(",", ":"), allow_nan=False)
+                db.execute(
+                    """UPDATE observations SET amc=?
+                       WHERE run_id=? AND capture_id=? AND observation_id=?""",
+                    (encoded, *key),
+                )
+                stored += 1
+        return stored
 
     def add_inspection(self, run_id: str, payload: Any) -> None:
         data = validate_inspection(payload)
@@ -1117,7 +1148,7 @@ class ObservationRepository:
         with self._connection() as db:
             self._prune(db, self.clock())
             rows = db.execute(
-                "SELECT o.payload,o.updated_at,c.status,c.heartbeat FROM observations o "
+                "SELECT o.payload,o.amc,o.updated_at,c.status,c.heartbeat FROM observations o "
                 "JOIN captures c USING(run_id) WHERE o.updated_at>=? "
                 "ORDER BY o.updated_at DESC,o.rowid DESC LIMIT ?",
                 (self.clock() - since_seconds, limit),
@@ -1127,6 +1158,7 @@ class ObservationRepository:
             "observations": [
                 {
                     **json.loads(r["payload"]),
+                    **({"amc": json.loads(r["amc"])} if r["amc"] else {}),
                     "received_at": r["updated_at"],
                     "capture_status": "stale"
                     if r["status"] == "running"

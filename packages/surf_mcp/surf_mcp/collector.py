@@ -33,6 +33,7 @@ from surf_analysis.sweep import MAX_DWELLS, plan_centers
 from surf_analysis.watch import FrequencyWatch
 from surf_analysis.wide_inspection import LIVE_ROW_SCHEMA
 
+from .modulation import ModulationWorker
 from .receiver_lease import ReceiverSession, receiver_lease
 
 if TYPE_CHECKING:
@@ -244,12 +245,16 @@ def collect(
         sweeping = "sweep_start_hz" in settings
         sweep_received = 0
         sweep_frames = 0
+        worker = ModulationWorker(
+            duration_seconds is not None and not (inspecting or wide_inspecting or sweeping)
+        )
         try:
             # Keep exclusive radio ownership through the child's exit even if
             # its MCP parent is killed before the capture deadline.
             process = subprocess.Popen(
                 command,
-                stdin=subprocess.DEVNULL,
+                stdin=worker.receiver_input,
+                env=worker.receiver_env,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 pass_fds=(reservation.lease_fd,),
@@ -369,6 +374,7 @@ def collect(
                 for pipe in (process.stdout, process.stderr):
                     if pipe is not None:
                         pipe.close()
+            worker.finish(repository, run_id, status, summary, stop)
             try:
                 repository.finish_capture(run_id, status, summary, error)
             except (ValueError, sqlite3.Error):

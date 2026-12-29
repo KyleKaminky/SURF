@@ -145,4 +145,18 @@ def validate_summary(payload: Any) -> dict[str, Any]:
             "queue_high_water_blocks",
         )
     }
+    amc = payload.get("amc")
+    if isinstance(amc, dict) and amc.get("status") in (
+        "completed",
+        "error",
+        "low_quality",
+        "no_windows",
+        "partial",
+        "timeout",
+        "cancelled",
+    ):
+        result["amc"] = {
+            "status": amc["status"],
+            "stored": integer(amc.get("stored"), "stored", 0, 4),
+        }
     return result

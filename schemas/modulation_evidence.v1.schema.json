@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SURF provisional modulation evidence v1",
+  "description": "Optional amc field on a retained final observation. Host-anchored input interval and uncalibrated model scores. No emitter or protocol identity.",
+  "type": "object",
+  "additionalProperties": false,
+  "$defs": {
+    "score": {"type": "number", "minimum": 0, "maximum": 1},
+    "label": {"type": "string", "pattern": "^[a-zA-Z0-9_.:/+() -]{1,128}$"}
+  },
+  "required": [
+    "schema_version", "observation_id", "frequency_hz", "window_start", "window_duration_ms",
+    "channel_bandwidth_hz", "analysis_sample_rate_hz", "window_samples", "modulation", "family",
+    "confidence", "probabilities", "model", "model_version", "inference_ms", "windows_evaluated",
+    "status", "reason", "entropy", "margin", "agreement"
+  ],
+  "properties": {
+    "schema_version": {"const": "surf.modulation_evidence.v1"},
+    "observation_id": {"type": "integer", "minimum": 1, "maximum": 1000000000000},
+    "frequency_hz": {"type": "integer", "minimum": 1, "maximum": 6010000000},
+    "window_start": {"type": "number", "minimum": 0, "maximum": 1000000000000},
+    "window_duration_ms": {"type": "number", "exclusiveMinimum": 0, "maximum": 50},
+    "channel_bandwidth_hz": {"const": 40000},
+    "analysis_sample_rate_hz": {"type": "number", "minimum": 125000, "maximum": 141000},
+    "window_samples": {"type": "integer", "minimum": 0, "maximum": 8192},
+    "modulation": {"$ref": "#/$defs/label"},
+    "family": {"$ref": "#/$defs/label"},
+    "confidence": {"$ref": "#/$defs/score"},
+    "probabilities": {
+      "type": "object",
+      "maxProperties": 128,
+      "propertyNames": {"$ref": "#/$defs/label"},
+      "additionalProperties": {"$ref": "#/$defs/score"}
+    },
+    "model": {"type": "string", "pattern": "^[A-Za-z0-9_.:-]{1,128}$"},
+    "model_version": {"$ref": "#/$defs/label"},
+    "inference_ms": {"type": "number", "minimum": 0, "maximum": 60000},
+    "windows_evaluated": {"type": "integer", "minimum": 0, "maximum": 32},
+    "status": {"enum": ["classified", "unknown", "low_quality", "insufficient_samples", "error"]},
+    "reason": {"$ref": "#/$defs/label"},
+    "entropy": {"$ref": "#/$defs/score"},
+    "margin": {"$ref": "#/$defs/score"},
+    "agreement": {"$ref": "#/$defs/score"}
+  },
+  "allOf": [{
+    "if": {"properties": {"status": {"const": "classified"}}},
+    "then": {"properties": {"modulation": {"not": {"const": "UNKNOWN"}}}},
+    "else": {"properties": {"modulation": {"const": "UNKNOWN"}}}
+  }]
+}

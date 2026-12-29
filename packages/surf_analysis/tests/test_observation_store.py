@@ -273,3 +273,60 @@ def test_additive_migration_and_stop_request_are_durable(tmp_path: Path) -> None
     assert reopened.request_stop(run)["status"] == "cancelled"
     with pytest.raises(ValueError, match="unknown or expired"):
         reopened.receiver_status("unknown")
+
+
+def test_classification_is_atomic_and_scoped_to_one_observed_window(tmp_path: Path) -> None:
+    repo = ObservationRepository(tmp_path / "obs.db")
+    run = repo.start_capture("simulated", settings())
+    track = observation(100, state="ended", end_reason="capture_end")
+    repo.upsert(run, track)
+    valid = {
+        "schema_version": "surf.modulation_evidence.v1",
+        "observation_id": 1,
+        "frequency_hz": 304_000_000,
+        "window_start": 100.005,
+        "window_duration_ms": 50,
+        "channel_bandwidth_hz": 40_000,
+        "analysis_sample_rate_hz": 125_000,
+        "window_samples": 6121,
+        "modulation": "BPSK",
+        "family": "PSK",
+        "confidence": 0.9,
+        "probabilities": {"BPSK": 0.9, "QPSK": 0.1},
+        "model": "mock",
+        "model_version": "1",
+        "inference_ms": 1.0,
+        "windows_evaluated": 5,
+        "status": "classified",
+        "reason": "accepted",
+        "entropy": 0.47,
+        "margin": 0.8,
+        "agreement": 1.0,
+    }
+    assert repo.attach_classifications(run, "other", "mock", [valid]) == 0
+    for change in (
+        {"iq": [1, 2]},
+        {"status": "unknown"},
+        {"model": "wrong"},
+        {"window_start": 100.095},
+        {"frequency_hz": 304_001_000},
+        {"probabilities": {"BPSK": 1.1}},
+        {"probabilities": {"BPSK": 0.7}},
+        {"modulation": "QPSK"},
+        {"family": "FM"},
+        {"confidence": 0.2},
+        {"window_samples": 0},
+        {"inference_ms": float("nan")},
+    ):
+        with pytest.raises(ValueError):
+            repo.attach_classifications(run, "fixture", "mock", [valid | change])
+    with pytest.raises(ValueError):
+        repo.attach_classifications(run, "fixture", "mock", [valid, valid])
+    assert "amc" not in repo.recent()["observations"][0]
+    assert repo.attach_classifications(run, "fixture", "mock", [valid]) == 1
+    assert not repo.upsert(run, track)
+    row = ObservationRepository(repo.path).recent()["observations"][0]
+    assert row["amc"] == valid
+    assert row["modulation_guess"] == "UNKNOWN"
+    with pytest.raises(ValueError):
+        repo.attach_classifications(run, "fixture", "mock", [valid])

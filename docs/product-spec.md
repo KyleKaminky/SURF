@@ -1,6 +1,6 @@
 # SURF Product Specification
 
-Updated: 2026-12-15
+Updated: 2026-12-23
 
 SURF is a conversational RF observatory. A user should be able to discover nearby
 radio activity, understand supported signals, investigate unfamiliar activity,
@@ -95,7 +95,7 @@ consume the same retained evidence without becoming server dependencies.
 - SURF is receive-only. Transmission, over-the-air replay, and RF signal generation are outside
   this product scope. Raw IQ recording, audio recording, and message-content
   collection are not automatically added by importing an AetherLink capability.
-- The current implementation keeps raw IQ inside Rust. Python analysis, MCP, and
+- By default Rust owns raw IQ. Python analysis, MCP, and
   the LLM consume bounded structured results and approved aggregate diagnostics.
   Preserve that boundary during M1. Before adding a decoder that needs another
   local process to own IQ, document the ownership/lifecycle decision and update
@@ -108,7 +108,12 @@ consume the same retained evidence without becoming server dependencies.
   before decoding them. The user's explicit request to retain IQ adds a narrow
   [local fixture exception](decisions/0002-local-iq-fixtures.md): Rust may save
   and replay those selected windows locally, with bounded size and integrity
-  metadata. It does not enable continuous recording or IQ in Python/MCP/LLM.
+  metadata. It does not enable continuous recording.
+  For the explicitly requested [modulation classifier](amc.md),
+  [decision 0003](decisions/0003-modulation-inference.md) allows a dedicated
+  inference worker to receive up to four filtered channels through a private
+  pipe after a fixed observation stops. This exception is opt-in and
+  memory-only. No samples enter the analysis collector, MCP or LLM.
 - One controller coordinates receiver use, including any future decoder workers.
   Starts and stops must be bounded, failed workers must release ownership, and
   gaps and incomplete results must remain visible. Multi-radio scheduling is deferred.
@@ -166,6 +171,14 @@ message. The next sensor check needs a compatible transmitter and an
 independent reading. Preserve the
 [private decoder handoff](decisions/0001-local-decoder-iq-evaluation.md)
 and obtain permission for any further controlled captures.
+
+The requested [automatic modulation classification comparison](amc.md)
+supports R3 and R8. A model may add a provisional estimate to a selected
+track after reception. Retain the original measurement, window, model,
+uncalibrated scores and abstentions separately. Synthetic accuracy cannot
+establish live performance. Keep AMC disabled by default pending validation
+on authorized, independently labeled sources, including unfamiliar signals.
+There is no change to the M2 decoding gate.
 
 Milestones below are the default priority order. Later code may already exist;
 retain it, but do not expand its scope at the expense of the current gate.
@@ -373,7 +386,7 @@ Revisit these only when a current acceptance gate or explicit user request needs
 
 | Idea | Reason to revisit |
 | --- | --- |
-| More modulation families, ML classifiers, or learned anomaly baselines | Labeled evidence and a demonstrated user question that the delivered deterministic workflow cannot answer |
+| Broader live classification or learned anomaly baselines | Labeled receiver evidence of useful coverage and reliable rejection on the intended workload |
 | Faster retuning, larger sample rates, or continuous wideband capture | Measured missed activity or latency on the supported setup, with a coverage/health acceptance target |
 | Full dashboard, extensive plot polish, or separate application shell | A working workflow whose evidence cannot be understood adequately in the current client |
 | Broad protocol parity, more receiver families, or multi-radio scheduling | A specific useful application after the first decoded-signal workflow is proven |

@@ -193,6 +193,13 @@ impl ObservationTracker {
             .collect()
     }
 
+    /// Whether a particular confirmed track took a detection in this exact frame.
+    pub fn detected_in_frame(&self, id: u64, time: f64) -> bool {
+        self.tracks
+            .iter()
+            .any(|track| track.id == id && track.confirmed && track.last_frame == time)
+    }
+
     /// Called on every FFT frame, including frames without detections. Append
     /// snapshots to a caller-owned buffer; the caller clears it between frames.
     pub fn observe(

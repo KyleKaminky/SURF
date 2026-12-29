@@ -574,7 +574,9 @@ def list_active_signals(limit: int = 50) -> dict[str, Any]:
 def list_recent_observations(limit: int = 50, since_seconds: float = 3600) -> dict[str, Any]:
     """Get bounded latest track snapshots, including short completed activities.
 
-    Counts are cumulative per track; modulation is UNKNOWN until classified.
+    Counts are cumulative per track. Optional amc metadata is provisional and
+    separate from modulation_guess. Scores are uncalibrated. Missing or UNKNOWN
+    estimates provide no protocol or device identification.
     """
     return observation_repository.recent(limit, since_seconds)
 

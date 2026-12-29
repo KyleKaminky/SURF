@@ -2,8 +2,9 @@
 
 SURF can monitor a fixed band, watch a frequency, sweep a range or inspect a
 channel. One job owns the receiver at a time. Chat can wait for a watch match
-or retrieve saved results later. These operations keep IQ in Rust and store
-only structured evidence.
+or retrieve saved results later. These operations store only structured
+evidence. IQ stays in Rust by default. Optional [modulation inference](#automatic-modulation-classification)
+allows one local worker to process isolated channels in memory.
 
 ```text
 HackRF -> Rust bounded IQ buffers -> FFT/tracker -> observation JSON
@@ -175,6 +176,50 @@ The legacy frame-event, cluster and `start_survey` tools use separate
 storage and share the same receiver lease. Legacy surveys use the release
 receiver, take a duration in minutes (up to 30) and return a `survey_id`.
 Use `stop_survey` and `get_survey_status` for those jobs.
+
+## Automatic modulation classification
+
+Enable AMC on the **collector or MCP host** before starting a finite fixed
+observation. The environment points to a local TOML file. After building the
+release binary, try this hardware-free example from the checkout.
+
+```sh
+mkdir -p .surf
+printf '[modulation]\nenabled=true\nmodel="cvnet_real"\nmin_interval_seconds=0.25\n' > .surf/amc-example.toml
+uv run --frozen --group amc surf-amc download --model cvnet_real
+SURF_AMC_CONFIG="$PWD/.surf/amc-example.toml" uv run --frozen --group amc \
+  surf-observe --source simulated --duration-seconds 1 --db .surf/amc-example.db
+sqlite3 .surf/amc-example.db 'SELECT observation_id,amc FROM observations WHERE amc IS NOT NULL'
+```
+
+To use through chat, launch `uv run --frozen --group amc surf-mcp` with the
+same `SURF_AMC_CONFIG` environment variable. Start simulated monitoring and
+wait for completion. Inspect `summary.amc` for the batch outcome and number of
+retained results. `list_recent_observations` includes [amc evidence](../schemas/modulation_evidence.v1.schema.json)
+on selected ended tracks. Its `window_start` is host-anchored Unix seconds.
+`window_duration_ms` spans the selected input frames, and `window_samples`
+counts channelized samples after FIR startup. Original modulation guesses and
+alerts remain unchanged. The example selects an adapter for testing. An
+abstention on the simulator's narrow tones is a valid result.
+
+Selection checks confirmed tracks about every 5 ms of sample time. The
+strongest eligible peak has at least 5 ms of detections, a mean region width
+of at most 40 kHz, and a 40 kHz channel clear of DC and tuning edges. The
+interval between selections is configurable. A track is selected at most once.
+Each selection retains contiguous detections up to 50 ms or 500,000 samples.
+Four selections cap full-rate storage at 16 MB in Rust. Short missed bursts,
+unselected tracks, broad regions and an exhausted budget can all leave a row
+without AMC. The channel filter width and the above-threshold FFT region
+do not supply occupied bandwidth to the model.
+
+After RX stops the [private worker](decisions/0003-modulation-inference.md)
+receives filtered windows. RX loss, discontinuities or cancellation suppress
+the batch. Clipping above 0.1% or nonfinite samples suppress a window.
+The controller retains the lease through finalization, with a 750 ms pipe
+write budget and up to 10 seconds for a cold inference worker. The capture's
+elapsed time excludes AMC. A missing model or failed worker leaves the RF
+record usable. AMC is disabled without explicit configuration. It does not
+run on unbounded captures, sweep dwells or dedicated inspections.
 
 ## Waiting for a Capture or Watch Match
 

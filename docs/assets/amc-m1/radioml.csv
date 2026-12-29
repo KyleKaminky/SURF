@@ -1,0 +1,6 @@
+model,snr_db,count,raw_correct,accepted,accepted_correct
+cvnet_real,20,382,326,216,215
+cvnet_rf,20,382,296,151,151
+spectrumfm,18,352,331,277,274
+spectrumfm,0,352,325,264,263
+spectrumfm,-10,352,92,7,4

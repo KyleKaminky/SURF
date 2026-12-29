@@ -125,6 +125,9 @@ without a radio connected. It uses retained measurements on this machine.
 Rust handles raw samples. The chat client receives structured measurements
 and decoder results. No MCP tool exports raw IQ. The [optional decoder](docs/decisions/0001-local-decoder-iq-evaluation.md)
 processes up to three half-second windows per capture through a private local pipe.
+The [optional modulation classifier](docs/amc.md) uses a separate local
+worker for up to four filtered channels after fixed reception ends. Live
+samples stay in memory. The benchmark runs on synthetic signals without an SDR.
 
 SURF stores observations in `.surf/observations.sqlite3` for up to seven days
 within [size and row limits](docs/observation-service.md#memory-and-disk-bounds).
@@ -148,3 +151,9 @@ cargo test --locked --workspace --all-features --lib --bins --tests --examples
 cargo clippy --locked --workspace --all-features --all-targets -- -D warnings
 cargo bench --locked -p surf-rf --bench detector
 ```
+
+To compare the three pretrained modulation classifiers on CPU, run
+`uv run --frozen --group amc surf-amc benchmark --all --profile quick --download`.
+The [AMC guide](docs/amc.md) covers score interpretation, switching models,
+known-source checks and longer benchmarks. The optional dependencies and
+weights are unnecessary for normal reception.

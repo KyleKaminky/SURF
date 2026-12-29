@@ -214,9 +214,8 @@ impl SignalInspector {
         self.push_inner(samples, first_sample, |_, _| {});
     }
 
-    /// Offline TX028 evaluation only. Filtered IQ stays with a Rust callback;
+    /// In-memory TX028 and AMC channelization. Filtered IQ goes to a Rust callback;
     /// time is the existing delay-compensated sample-center estimate in seconds.
-    #[cfg(feature = "tx028-iq-evaluation")]
     pub fn push_with_channel(
         &mut self,
         samples: &[Complex32],

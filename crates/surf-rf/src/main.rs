@@ -1,3 +1,4 @@
+mod amc;
 mod config;
 mod control;
 mod io_control;
@@ -139,6 +140,12 @@ fn main() -> Result<()> {
     });
     let mut candidates = Vec::with_capacity(MAX_TRACKS);
     let mut records = Vec::with_capacity(MAX_TRACKS * 3);
+    let mut amc =
+        if matches!(cli.output, OutputKind::Observations) && cli.duration_seconds.is_some() {
+            amc::Selection::configured(cli.sample_rate_hz, cli.center_freq_hz)
+        } else {
+            None
+        };
     let mut inspector = cli.inspect_frequency_hz.map(|frequency| {
         SignalInspector::new(
             cli.sample_rate_hz,
@@ -280,6 +287,9 @@ fn main() -> Result<()> {
                     analyzer.analyze_regions(&samples, &mut candidates, MAX_TRACKS) as u64;
                 records.clear();
                 observations.observe(timestamp, &candidates, sample_gap, &mut records);
+                if let Some(selection) = &mut amc {
+                    selection.push(&observations, timestamp, &samples);
+                }
                 for observation in &records {
                     output_open = false;
                     if !write_json(
@@ -392,12 +402,24 @@ fn main() -> Result<()> {
             }
         }
     }
+    let elapsed_seconds = started.elapsed().as_secs_f64();
+    if let Some(selection) = amc {
+        if outcome.is_ok()
+            && output_open
+            && discontinuities == 0
+            && stats.dropped_samples == 0
+            && stats.invalid_transfers == 0
+        {
+            // Optional enrichment cannot change acquisition health or its timing.
+            let _ = selection.deliver(&control);
+        }
+    }
     eprintln!(
         "{}",
         serde_json::json!({
             "type": "capture_summary", "backend": format!("{:?}", cli.source),
             "processed_frames": frame_count, "processed_samples": frame_count * cli.fft_size as u64,
-            "emitted_events": event_count, "elapsed_seconds": started.elapsed().as_secs_f64(),
+            "emitted_events": event_count, "elapsed_seconds": elapsed_seconds,
             "capture_id": capture_id, "output": format!("{:?}", cli.output),
             "emitted_observations": observation_count, "omitted_regions": omitted_regions,
             "track_capacity_evictions": observations.capacity_evictions,
