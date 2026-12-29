@@ -6,8 +6,8 @@
 </h1>
 
 <p align="center">
-  <strong>Signal Understanding &amp; Radio Forensics</strong><br>
-  A receive-only MCP server for exploring radio signals from chat.
+  <strong>Spectrum Understanding &amp; Radio Forensics</strong><br>
+  Explore the radio spectrum in plain language.
 </p>
 
 <p align="center">
@@ -17,14 +17,25 @@
   <a href="docs/architecture.md">Architecture</a>
 </p>
 
-> Investigate 92.25–92.75 MHz for 60 seconds. Pick a signal, show its live
-> waterfall and try decoding it.
+**SURF is a receive-only signal analysis suite for software-defined radio (SDR).**
+Use it with your favorite AI model in a chat app that supports local
+Model Context Protocol (MCP) servers.
 
-SURF ranks signals by how often they appear, how strong they are and what
-earlier surveys found. In a HackRF One test, it picked a peak at **92.511288 MHz**
-and tuned to **92.5 MHz** for a separate FM RDS listen. It recovered the service
-name **Altitude** from 207 checked groups. The report shows why SURF chose
-the peak, when it listened and whether it dropped samples.
+Ask SURF to scan a band, follow a signal on a live waterfall, estimate its
+modulation or decode a supported broadcast. SURF runs locally with a
+HackRF One or the [built-in simulator](#3-try-the-simulator).
+
+Compare surveys across days to spot newly observed signals and see which
+bursts keep coming back. Explore a week of activity on a heatmap, check for
+gaps in coverage and set an alert for the next time a frequency becomes active.
+
+> What's on the air between 92.25 and 92.75 MHz? Listen for a minute,
+> show me a live waterfall and see if you can decode the station name.
+
+In a HackRF One test, SURF found a peak at **92.511288 MHz**, then tuned to
+**92.5 MHz** for a separate FM RDS listen. It recovered **Altitude** from
+207 checked groups. The report shows when SURF listened, why it chose that
+peak and whether it dropped samples.
 
 ![Simulated SURF waterfall with a peak-hold trace above three intermittent signals. Frequency increases to the right and time runs downward.](docs/assets/waterfall.png)
 
@@ -82,10 +93,16 @@ frequency intermittently, and the receiver can run one job at a time.
 
 ## Explore further
 
+> Compare today's 433.05–434.79 MHz survey with yesterday's. Which
+> frequencies were active today but quiet yesterday? Show me a heatmap for
+> the past week, then take a fresh look at the strongest recurring signal.
+> What modulation does it look like, and why?
+
 | Ask SURF to… | What you get |
 | --- | --- |
 | [Survey a range](docs/native-sweeps.md#try-the-survey-workflow) or [revisit active channels](docs/adaptive-sweeps.md) | A timeline of detections, listening windows and coverage gaps |
-| Inspect a [wide](docs/wide-inspection.md) or [narrow](docs/signal-inspection.md) channel | A live waterfall or a provisional modulation estimate with diagnostic plots |
+| [Inspect a signal](docs/wide-inspection.md) or [estimate its modulation](docs/signal-inspection.md) | A live waterfall or diagnostic plots showing whether a narrow signal resembles OOK, FSK, AM or FM |
+| Try [automatic modulation classification](docs/amc.md) | Experimental model predictions for selected signals after a fixed-frequency capture. Disabled by default pending live validation |
 | [Decode public broadcasts](docs/broadcast.md) | FM RDS, ADS-B, AIS and APRS results with timing and receiver health |
 | [Compare surveys](docs/history.md) and [find recurring signals](docs/history.md#activity-over-time) | Comparable listening time, heatmaps, observed intervals and personal labels |
 | [Investigate a repeating burst](docs/investigations.md#follow-a-repeating-signal) | A prediction from earlier sessions, fresh timing tests, a receiver tuning check and optional decoding |

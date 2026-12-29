@@ -1,7 +1,7 @@
 [project]
 name = "surf"
 version = "0.1.0"
-description = "Signal Understanding & Radio Forensics"
+description = "Spectrum Understanding & Radio Forensics"
 requires-python = ">=3.11"
 dependencies = [
   "surf-analysis",
